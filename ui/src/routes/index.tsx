@@ -25,6 +25,8 @@ import { useMemo, useState } from "react";
 import {
   apiClearSuccessList,
   apiGetFailedList,
+  apiGetHistorySummary,
+  apiGetSchedulerStatus,
   apiGetScrapeStatus,
   apiGetSuccessList,
   apiRetryFailedList,
@@ -34,6 +36,7 @@ import {
 } from "@/api/studioApi";
 import { getCurrentConfigOptions } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
+import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
 import {
   CloseIcon,
@@ -80,6 +83,18 @@ function WorkbenchPage() {
     retry: false,
     refetchInterval: 10000,
   });
+  const schedulerQ = useQuery({
+    queryKey: ["schedulerStatus"],
+    queryFn: apiGetSchedulerStatus,
+    retry: false,
+    refetchInterval: 30000,
+  });
+  const historySummaryQ = useQuery({
+    queryKey: ["historySummary"],
+    queryFn: apiGetHistorySummary,
+    retry: false,
+    refetchInterval: 30000,
+  });
 
   const startScrape = useMutation({ mutationFn: (useRemain: boolean) => apiStartScrape(useRemain) });
   const stopScrape = useMutation({ mutationFn: apiStopScrape });
@@ -99,6 +114,7 @@ function WorkbenchPage() {
   const [successText, setSuccessText] = useState("");
   const [failedDialogOpen, setFailedDialogOpen] = useState(false);
   const [failedItems, setFailedItems] = useState<{ path: string; reason: string }[]>([]);
+  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -298,6 +314,23 @@ function WorkbenchPage() {
                     sx={{ height: 18, fontSize: "0.66rem", color: tokens.ok, borderColor: tokens.border }}
                   />
                 )}
+                {schedulerQ.data && (
+                  <Chip
+                    size="small"
+                    label={
+                      schedulerQ.data.enabled ? `定时巡检: 每 ${schedulerQ.data.interval_minutes}m` : "定时巡检: 关闭"
+                    }
+                    variant="outlined"
+                    onClick={() => navigate({ to: "/settings" })}
+                    sx={{
+                      height: 18,
+                      fontSize: "0.66rem",
+                      cursor: "pointer",
+                      color: schedulerQ.data.enabled ? tokens.ok : "text.disabled",
+                      borderColor: tokens.border,
+                    }}
+                  />
+                )}
               </Box>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                 {activeMediaPath.startsWith("webdav://") ? (
@@ -410,8 +443,11 @@ function WorkbenchPage() {
               variant="outlined"
               size="small"
               startIcon={<ListIcon sx={{ fontSize: 13 }} />}
-              onClick={handleOpenSuccessDialog}
+              onClick={() => setHistoryDialogOpen(true)}
             >
+              任务历史 ({historySummaryQ.data?.total_runs ?? 0})
+            </Button>
+            <Button variant="outlined" size="small" onClick={handleOpenSuccessDialog}>
               成功记录 ({statusQ.data?.success_count ?? 0})
             </Button>
             <Button
@@ -885,6 +921,13 @@ function WorkbenchPage() {
           </Box>
         </DialogActions>
       </Dialog>
+
+      {/* SQLite Task Runs & Items History Dialog */}
+      <HistoryDialog
+        open={historyDialogOpen}
+        onClose={() => setHistoryDialogOpen(false)}
+        onInspectItem={(histItem) => handleOpenInspector(histItem)}
+      />
     </Box>
   );
 }

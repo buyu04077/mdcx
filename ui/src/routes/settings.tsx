@@ -43,6 +43,8 @@ import type { Config } from "@/client/types.gen";
 import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
 import { fields } from "@/components/form";
 import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
+import { SchedulerCard } from "@/components/SchedulerCard";
+import { SimpleSettingsView } from "@/components/SimpleSettingsView";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
@@ -57,6 +59,8 @@ interface SettingCategory {
   desc: string;
   keys: string[];
 }
+
+const DEPRECATED_DESKTOP_KEYS = new Set(["window_title", "show_poster", "timed_interval"]);
 
 const WORKFLOW_CARD_KEYS = new Set([
   "media_path",
@@ -301,6 +305,7 @@ function SettingsComponent() {
   const createConfigMut = useMutation(createConfigMutation());
   const deleteConfigMut = useMutation(deleteConfigMutation());
 
+  const [settingsMode, setSettingsMode] = useState<"simple" | "expert">("simple");
   const [activeCategory, setActiveCategory] = useState<string>(CATEGORIES[0].id);
   const [searchQuery, setSearchQuery] = useState("");
   const [draftData, setDraftData] = useState<Record<string, unknown> | null>(null);
@@ -318,11 +323,13 @@ function SettingsComponent() {
   const fullSchema = schemaQ.data as RJSFSchema | undefined;
   const fullUiSchema = (uiSchemaQ.data as UiSchema | undefined) ?? {};
 
-  // Compute dynamic categories including any unmapped keys from schema
+  // Compute dynamic categories including any unmapped keys from schema (excluding dead desktop keys)
   const categories = useMemo(() => {
     if (!fullSchema?.properties) return CATEGORIES;
     const mappedKeys = new Set(CATEGORIES.flatMap((c) => c.keys));
-    const extraKeys = Object.keys(fullSchema.properties).filter((k) => !mappedKeys.has(k));
+    const extraKeys = Object.keys(fullSchema.properties).filter(
+      (k) => !mappedKeys.has(k) && !DEPRECATED_DESKTOP_KEYS.has(k),
+    );
     if (extraKeys.length === 0) return CATEGORIES;
     return [...CATEGORIES, { id: "other", label: "其他设置", desc: "其余未归类配置字段", keys: extraKeys }];
   }, [fullSchema]);
@@ -338,6 +345,7 @@ function SettingsComponent() {
     let targetKeys: string[] = [];
     if (q) {
       targetKeys = Object.keys(allProps).filter((key) => {
+        if (DEPRECATED_DESKTOP_KEYS.has(key)) return false;
         const prop = allProps[key];
         const title = String(prop?.title || "").toLowerCase();
         const desc = String(prop?.description || "").toLowerCase();
@@ -346,7 +354,10 @@ function SettingsComponent() {
     } else {
       const cat = categories.find((c) => c.id === activeCategory);
       targetKeys = (cat?.keys || []).filter(
-        (k) => k in allProps && !(activeCategory === "paths" && WORKFLOW_CARD_KEYS.has(k)),
+        (k) =>
+          k in allProps &&
+          !DEPRECATED_DESKTOP_KEYS.has(k) &&
+          !(activeCategory === "paths" && WORKFLOW_CARD_KEYS.has(k)),
       );
     }
 
@@ -524,7 +535,34 @@ function SettingsComponent() {
           </Typography>
         </Box>
 
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Box
+            sx={{
+              display: "inline-flex",
+              p: 0.35,
+              borderRadius: 1.5,
+              bgcolor: tokens.surfaceSubtle,
+              border: `1px solid ${tokens.border}`,
+              mr: 1,
+            }}
+          >
+            <Button
+              size="small"
+              variant={settingsMode === "simple" ? "contained" : "text"}
+              onClick={() => setSettingsMode("simple")}
+              sx={{ px: 1.5, py: 0.3, minHeight: 26, fontSize: "0.75rem" }}
+            >
+              常用精简设置
+            </Button>
+            <Button
+              size="small"
+              variant={settingsMode === "expert" ? "contained" : "text"}
+              onClick={() => setSettingsMode("expert")}
+              sx={{ px: 1.5, py: 0.3, minHeight: 26, fontSize: "0.75rem" }}
+            >
+              全部专家设置
+            </Button>
+          </Box>
           <Button
             variant="outlined"
             size="small"
@@ -550,74 +588,8 @@ function SettingsComponent() {
         </Box>
       </Paper>
 
-      <Box
-        sx={{
-          display: "grid",
-          gridTemplateColumns: { xs: "1fr", md: "228px minmax(0, 1fr)" },
-          gap: 2.5,
-          alignItems: "start",
-        }}
-      >
-        {/* Left Sticky Category Anchor Sidebar */}
-        <Box sx={{ position: { md: "sticky" }, top: { md: 72 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
-          <TextField
-            size="small"
-            fullWidth
-            placeholder="搜索设置项..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            slotProps={{
-              input: {
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
-                  </InputAdornment>
-                ),
-              },
-            }}
-          />
-
-          <Paper sx={{ p: 0.75 }}>
-            <List
-              dense
-              disablePadding
-              sx={{ display: "flex", flexDirection: { xs: "row", md: "column" }, overflowX: "auto", gap: 0.25 }}
-            >
-              {categories.map((cat) => {
-                const selected = !searchQuery.trim() && activeCategory === cat.id;
-                return (
-                  <ListItemButton
-                    key={cat.id}
-                    selected={selected}
-                    onClick={() => {
-                      setActiveCategory(cat.id);
-                      setSearchQuery("");
-                    }}
-                    sx={{
-                      py: 0.85,
-                      px: 1.25,
-                      flexShrink: 0,
-                      color: selected ? "text.primary" : "text.secondary",
-                    }}
-                  >
-                    <ListItemText
-                      primary={cat.label}
-                      slotProps={{
-                        primary: {
-                          sx: { fontSize: "0.8125rem", fontWeight: selected ? 600 : 450, whiteSpace: "nowrap" },
-                        },
-                      }}
-                    />
-                  </ListItemButton>
-                );
-              })}
-            </List>
-          </Paper>
-        </Box>
-
-        {/* Right Settings Surface */}
+      {settingsMode === "simple" ? (
         <Paper sx={{ overflow: "hidden" }}>
-          {/* Sticky Header & Save Controls */}
           <Box
             sx={{
               px: 2.5,
@@ -633,7 +605,7 @@ function SettingsComponent() {
             <Box>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
                 <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                  {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
+                  常用精简设置
                 </Typography>
                 {isDirty && (
                   <Typography
@@ -651,13 +623,11 @@ function SettingsComponent() {
                   </Typography>
                 )}
               </Box>
-              {!searchQuery.trim() && currentCatMeta?.desc && (
-                <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                  {currentCatMeta.desc}
-                </Typography>
-              )}
+              <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                已为您提炼日常高频核心选项（已自动隐藏旧桌面端废弃参数）；如需调整全部 140+
+                底层参数请切至「全部专家设置」
+              </Typography>
             </Box>
-
             <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
               <Button
                 variant="outlined"
@@ -678,62 +648,202 @@ function SettingsComponent() {
               </Button>
             </Box>
           </Box>
-
-          {/* Dedicated Directory Workflow Card + RJSF Form Area */}
-          <Box
-            sx={{
-              p: 2.5,
-              "& .MuiGrid-root": { gap: 2 },
-              "& .MuiFormControl-root": { mb: 0.5 },
-              "& h5": { fontSize: "0.875rem", fontWeight: 600, mb: 1 },
-            }}
-          >
-            {!searchQuery.trim() && activeCategory === "paths" && draftData && (
-              <DirectoryWorkflowCard
-                mediaPaths={(() => {
-                  const arr = Array.isArray(draftData.media_paths)
-                    ? (draftData.media_paths as string[]).filter(Boolean)
-                    : [];
-                  if (arr.length > 0) return arr;
-                  const legacy = typeof draftData.media_path === "string" ? draftData.media_path.trim() : "";
-                  return legacy ? [legacy] : [];
-                })()}
-                successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
-                failedOutputFolder={String(draftData.failed_output_folder ?? "failed")}
-                drainSourceDir={draftData.drain_source_dir !== false}
-                drainLeftoverAction={
-                  draftData.drain_leftover_action === "delete"
-                    ? "delete"
-                    : ("move_to_failed" as DrainLeftoverActionValue)
-                }
-                onChange={(patch) => handleFormChange(patch)}
-              />
-            )}
-
-            {matchedCount === 0 || !slicedSchema ? (
-              !searchQuery.trim() && activeCategory === "paths" ? null : (
-                <Box sx={{ py: 8, textAlign: "center" }}>
-                  <Typography variant="body2" color="text.disabled">
-                    未找到匹配的设置项，请尝试其他关键词。
-                  </Typography>
-                </Box>
-              )
-            ) : (
-              <Form
-                key={`${activeCategory}-${searchQuery}`}
-                schema={slicedSchema}
-                uiSchema={slicedUiSchema}
-                validator={validator}
-                formData={slicedFormData}
-                formContext={{ formData: draftData }}
-                fields={fields}
-                onChange={(e) => handleFormChange((e.formData || {}) as Record<string, unknown>)}
-                onSubmit={handleSave}
+          <Box sx={{ p: 2.5 }}>
+            {draftData && (
+              <SimpleSettingsView
+                draftData={draftData}
+                onPatch={(patch) => handleFormChange(patch)}
+                schedulerSlot={<SchedulerCard />}
               />
             )}
           </Box>
         </Paper>
-      </Box>
+      ) : (
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: { xs: "1fr", md: "228px minmax(0, 1fr)" },
+            gap: 2.5,
+            alignItems: "start",
+          }}
+        >
+          {/* Left Sticky Category Anchor Sidebar */}
+          <Box sx={{ position: { md: "sticky" }, top: { md: 72 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="搜索设置项..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              slotProps={{
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
+                    </InputAdornment>
+                  ),
+                },
+              }}
+            />
+
+            <Paper sx={{ p: 0.75 }}>
+              <List
+                dense
+                disablePadding
+                sx={{ display: "flex", flexDirection: { xs: "row", md: "column" }, overflowX: "auto", gap: 0.25 }}
+              >
+                {categories.map((cat) => {
+                  const selected = !searchQuery.trim() && activeCategory === cat.id;
+                  return (
+                    <ListItemButton
+                      key={cat.id}
+                      selected={selected}
+                      onClick={() => {
+                        setActiveCategory(cat.id);
+                        setSearchQuery("");
+                      }}
+                      sx={{
+                        py: 0.85,
+                        px: 1.25,
+                        flexShrink: 0,
+                        color: selected ? "text.primary" : "text.secondary",
+                      }}
+                    >
+                      <ListItemText
+                        primary={cat.label}
+                        slotProps={{
+                          primary: {
+                            sx: { fontSize: "0.8125rem", fontWeight: selected ? 600 : 450, whiteSpace: "nowrap" },
+                          },
+                        }}
+                      />
+                    </ListItemButton>
+                  );
+                })}
+              </List>
+            </Paper>
+          </Box>
+
+          {/* Right Settings Surface */}
+          <Paper sx={{ overflow: "hidden" }}>
+            {/* Sticky Header & Save Controls */}
+            <Box
+              sx={{
+                px: 2.5,
+                py: 1.75,
+                borderBottom: `1px solid ${tokens.border}`,
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 1.5,
+              }}
+            >
+              <Box>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                    {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
+                  </Typography>
+                  {isDirty && (
+                    <Typography
+                      variant="caption"
+                      sx={{
+                        px: 1,
+                        py: 0.15,
+                        borderRadius: 1,
+                        bgcolor: tokens.surfaceSubtle,
+                        color: tokens.warn,
+                        border: `1px solid ${tokens.border}`,
+                      }}
+                    >
+                      未保存更改
+                    </Typography>
+                  )}
+                </Box>
+                {!searchQuery.trim() && currentCatMeta?.desc && (
+                  <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                    {currentCatMeta.desc}
+                  </Typography>
+                )}
+              </Box>
+
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
+                  onClick={handleReset}
+                  disabled={resetConfig.isPending}
+                >
+                  {resetConfig.isPending ? "重置中..." : "恢复默认"}
+                </Button>
+                <Button
+                  variant="contained"
+                  size="small"
+                  onClick={handleSave}
+                  disabled={updateConfig.isPending || !isDirty}
+                >
+                  {updateConfig.isPending ? "保存中..." : "保存配置"}
+                </Button>
+              </Box>
+            </Box>
+
+            {/* Dedicated Directory Workflow Card + RJSF Form Area */}
+            <Box
+              sx={{
+                p: 2.5,
+                "& .MuiGrid-root": { gap: 2 },
+                "& .MuiFormControl-root": { mb: 0.5 },
+                "& h5": { fontSize: "0.875rem", fontWeight: 600, mb: 1 },
+              }}
+            >
+              {!searchQuery.trim() && activeCategory === "paths" && draftData && (
+                <DirectoryWorkflowCard
+                  mediaPaths={(() => {
+                    const arr = Array.isArray(draftData.media_paths)
+                      ? (draftData.media_paths as string[]).filter(Boolean)
+                      : [];
+                    if (arr.length > 0) return arr;
+                    const legacy = typeof draftData.media_path === "string" ? draftData.media_path.trim() : "";
+                    return legacy ? [legacy] : [];
+                  })()}
+                  successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
+                  failedOutputFolder={String(draftData.failed_output_folder ?? "failed")}
+                  drainSourceDir={draftData.drain_source_dir !== false}
+                  drainLeftoverAction={
+                    draftData.drain_leftover_action === "delete"
+                      ? "delete"
+                      : ("move_to_failed" as DrainLeftoverActionValue)
+                  }
+                  onChange={(patch) => handleFormChange(patch)}
+                />
+              )}
+
+              {matchedCount === 0 || !slicedSchema ? (
+                !searchQuery.trim() && activeCategory === "paths" ? null : (
+                  <Box sx={{ py: 8, textAlign: "center" }}>
+                    <Typography variant="body2" color="text.disabled">
+                      未找到匹配的设置项，请尝试其他关键词。
+                    </Typography>
+                  </Box>
+                )
+              ) : (
+                <Form
+                  key={`${activeCategory}-${searchQuery}`}
+                  schema={slicedSchema}
+                  uiSchema={slicedUiSchema}
+                  validator={validator}
+                  formData={slicedFormData}
+                  formContext={{ formData: draftData }}
+                  fields={fields}
+                  onChange={(e) => handleFormChange((e.formData || {}) as Record<string, unknown>)}
+                  onSubmit={handleSave}
+                />
+              )}
+            </Box>
+          </Paper>
+        </Box>
+      )}
 
       {/* New Profile Dialog */}
       <Dialog open={newProfileOpen} onClose={() => setNewProfileOpen(false)} maxWidth="xs" fullWidth>
