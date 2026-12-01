@@ -331,10 +331,22 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         MuiDialog: {
           styleOverrides: {
             paper: {
+              backgroundImage: "none",
               backgroundColor: t.bg,
               border: `1px solid ${t.borderStrong}`,
               borderRadius: 12,
               boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)",
+            },
+          },
+        },
+        MuiMenu: {
+          styleOverrides: {
+            paper: {
+              backgroundImage: "none",
+              backgroundColor: t.surface,
+              border: `1px solid ${t.borderStrong}`,
+              borderRadius: 10,
+              boxShadow: "0 14px 36px rgba(0, 0, 0, 0.45)",
             },
           },
         },

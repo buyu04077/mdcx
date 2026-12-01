@@ -25,6 +25,7 @@ import {
   type EmbyTestResponse,
 } from "@/api/studioApi";
 import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
+import { NamingTemplateBuilder } from "@/components/NamingTemplateBuilder";
 import { GlobeIcon, SparklesIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
@@ -368,20 +369,23 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
 
           <TextField
             size="small"
-            label="目录命名模板"
-            value={String(draftData.folder_name ?? "actor/number")}
-            onChange={(e) => onPatch({ folder_name: e.target.value })}
-            slotProps={{ input: { className: "mono" } }}
-          />
-
-          <TextField
-            size="small"
-            label="文件命名模板"
-            value={String(draftData.naming_file ?? "number")}
-            onChange={(e) => onPatch({ naming_file: e.target.value })}
-            slotProps={{ input: { className: "mono" } }}
+            type="number"
+            label="目录名最大字符数"
+            helperText="超出时自动截断标题末尾，避免路径过长"
+            value={Number(draftData.folder_name_max ?? 60)}
+            onChange={(e) => onPatch({ folder_name_max: Math.max(20, Math.min(240, Number(e.target.value) || 60)) })}
           />
         </Box>
+
+        <NamingTemplateBuilder
+          folderName={String(draftData.folder_name ?? "actor/number")}
+          namingFile={String(draftData.naming_file ?? "number")}
+          namingMedia={String(draftData.naming_media ?? "number title")}
+          successOutputFolder={String(draftData.success_output_folder ?? "")}
+          picSimpleName={Boolean(draftData.pic_simple_name)}
+          folderNameMax={Number(draftData.folder_name_max ?? 60)}
+          onPatch={onPatch}
+        />
 
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 2 }}>
           <FormControlLabel
