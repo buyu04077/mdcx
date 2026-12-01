@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiofiles.os
-from PyQt5.QtWidgets import QMessageBox
 
 from ..base.file import (
     _clean_empty_fodlers,
@@ -794,52 +793,20 @@ def start_new_scrape(file_mode: FileMode, movie_list: list[Path] | None = None) 
         signal.show_log_text(traceback.format_exc())
 
 
-def get_remain_list() -> bool:
-    """This function is intended to be sync."""
+def load_remain_list() -> list[Path]:
+    """读取上次未完成的剩余刮削任务列表"""
     remain_list_path = resources.u("remain.txt")
     if not remain_list_path.is_file():
-        return False
+        return []
     remains = remain_list_path.read_text(encoding="utf-8").strip()
-    remains = [p for path in remains.split("\n") if path.strip() and (p := Path(path.strip())).suffix]
-    Flags.remain_list = remains
-    if not len(Flags.remain_list) or Switch.REMAIN_TASK not in manager.config.switch_on:
-        return False
-    box = QMessageBox(QMessageBox.Information, "继续刮削", "上次刮削未完成，是否继续刮削剩余任务？")
-    box.setStandardButtons(QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
-    box.button(QMessageBox.Yes).setText("继续刮削剩余任务")
-    box.button(QMessageBox.No).setText("从头刮削")
-    box.button(QMessageBox.Cancel).setText("取消")
-    box.setDefaultButton(QMessageBox.No)
-    reply = box.exec()
-    if reply == QMessageBox.Cancel:
-        return True  # 不刮削
-    if reply == QMessageBox.No:
-        return False  # 从头刮削
+    Flags.remain_list = [p for path in remains.split("\n") if path.strip() and (p := Path(path.strip())).suffix]
+    return Flags.remain_list
 
-    movie_path = manager.config.media_path
-    if movie_path == "":
-        movie_path = manager.data_folder
-    movie_path = Path(movie_path)
 
-    p = Flags.remain_list[0]
-    if not is_descendant(p, movie_path):
-        box = QMessageBox(
-            QMessageBox.Warning,
-            "提醒",
-            f"很重要！！请注意：\n当前待刮削目录：{movie_path}\n剩余任务文件路径：{p.resolve()}\n"
-            "文件不在当前待刮削目录中, 可能是使用其他配置扫描的！\n"
-            "请确认成功输出目录和失败目录是否正确！如果配置不正确，继续刮削可能会导致文件被移动到新配置的输出位置！\n是否继续刮削？",
-        )
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
-        box.button(QMessageBox.Yes).setText("继续")
-        box.button(QMessageBox.No).setText("取消")
-        box.setDefaultButton(QMessageBox.No)
-        reply = box.exec()
-        if reply == QMessageBox.No:
-            return True
-    signal.show_log_text(f"🍯 🍯 🍯 NOTE: 继续刮削未完成任务！！！ 剩余未刮削文件数量（{len(Flags.remain_list)})")
-    start_new_scrape(FileMode.Default, Flags.remain_list)
-    return True
+def get_remain_list() -> bool:
+    """无桌面端版本：如需续刮剩余任务请通过 WebUI/API 显式触发"""
+    load_remain_list()
+    return False
 
 
 def again_search() -> None:

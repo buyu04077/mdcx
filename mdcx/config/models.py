@@ -225,7 +225,7 @@ class Config(BaseModel):
     failed_file_move: bool = Field(default=True, title="失败后移动文件")
     success_file_rename: bool = Field(default=True, title="成功后重命名文件")
     del_empty_folder: bool = Field(default=True, title="删除空目录")
-    show_poster: bool = Field(default=True, title="显示海报")
+    show_poster: bool = Field(default=False, title="显示海报")
     download_files: list[DownloadableFile] = Field(
         default_factory=lambda: [
             DownloadableFile.POSTER,
