@@ -72,6 +72,22 @@ export interface CookieCheckResponse {
   results: CookieCheckItem[];
 }
 
+export interface EmbyConnectionPayload {
+  server_type?: "emby" | "jellyfin";
+  emby_url?: string;
+  api_key?: string;
+  user_id?: string;
+}
+
+export interface EmbyTestResponse {
+  ok: boolean;
+  server_name?: string;
+  version?: string;
+  total_actors?: number;
+  missing_photo_actors?: number;
+  message: string;
+}
+
 export interface ConfigListResponse {
   current: string;
   configs: string[];
@@ -376,6 +392,30 @@ export async function apiCompleteActorInfo(): Promise<{ message: string }> {
 export async function apiCompleteActorPhoto(): Promise<{ message: string }> {
   const { data } = await client.post<Ok<{ message: string }>, unknown, true>({
     url: "/api/v1/legacy/actors/photo",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiTestEmbyConnection(body?: EmbyConnectionPayload): Promise<EmbyTestResponse> {
+  const { data } = await client.post<Ok<EmbyTestResponse>, unknown, true>({
+    url: "/api/v1/legacy/emby/test",
+    body: body ?? {},
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiRefreshEmbyLibrary(body?: EmbyConnectionPayload): Promise<{ ok: boolean; message: string }> {
+  const { data } = await client.post<Ok<{ ok: boolean; message: string }>, unknown, true>({
+    url: "/api/v1/legacy/emby/refresh",
+    body: body ?? {},
+    headers: JSON_HEADERS,
     responseType: "json",
     security: API_SECURITY,
     throwOnError: true,

@@ -48,7 +48,7 @@ from ..models.flags import FileDoneDict, Flags
 from ..models.log_buffer import LogBuffer
 from ..models.types import CrawlersResult, FileInfo, OtherInfo, ScrapeResult, ShowData
 from ..signals import signal
-from ..tools.emby_actor_image import update_emby_actor_photo
+from ..tools.emby_actor_image import refresh_emby_library, update_emby_actor_photo
 from ..tools.emby_actor_info import creat_kodi_actors
 from ..utils import get_current_time, get_real_time, get_used_time
 from ..utils.dataclass import update
@@ -789,7 +789,12 @@ class WebDavScraper:
         signal.show_log_text("=" * 80)
         signal.show_scrape_info(f"🎉 远程刮削完成 {task_count}/{task_count}")
 
-        if EmbyAction.ACTOR_PHOTO_AUTO in manager.config.emby_on:
+        if EmbyAction.ACTOR_PHOTO_AUTO in manager.config.emby_on and manager.config.api_key.strip():
+            if Flags.succ_count > 0:
+                ok, refresh_msg = await refresh_emby_library()
+                if ok:
+                    signal.show_log_text(f" 🔄 {refresh_msg}，等待 5 秒待新入库演员就绪后自动补全头像...")
+                    await asyncio.sleep(5)
             await update_emby_actor_photo()
         if manager.config.actor_photo_kodi_auto:
             await creat_kodi_actors(True)

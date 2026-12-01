@@ -49,7 +49,7 @@ async def creat_kodi_actors(add: bool) -> None:
     signal.show_log_text("================================================================================")
 
 
-async def update_emby_actor_info() -> None:
+async def update_emby_actor_info(auto_photo: bool = True) -> None:
     signal.change_buttons_status.emit()
     start_time = time.time()
     emby_on = manager.config.emby_on
@@ -57,6 +57,9 @@ async def update_emby_actor_info() -> None:
     signal.show_log_text(f"👩🏻 开始补全 {server_name} 演员信息...")
 
     actor_list = await _get_emby_actor_list()
+    if not actor_list:
+        signal.reset_buttons_status.emit()
+        return
     tasks = []
 
     for actor in actor_list:
@@ -82,13 +85,11 @@ async def update_emby_actor_info() -> None:
         f"\n🎉🎉🎉 补全完成！！！ 用时 {get_used_time(start_time)} 秒 共更新: {updated} Wiki 获取: {wiki} 数据库: {db}"
     )
 
-    if EmbyAction.ACTOR_INFO_PHOTO in emby_on:
-        signal.show_log_text("5 秒后开始补全演员头像头像...")
+    if auto_photo and EmbyAction.ACTOR_INFO_PHOTO in emby_on:
+        signal.show_log_text("5 秒后开始补全演员头像...")
         await asyncio.sleep(5)
         signal.show_log_text("\n")
-        signal.change_buttons_status.emit()
         await update_emby_actor_photo()
-        signal.reset_buttons_status.emit()
     else:
         signal.reset_buttons_status.emit()
 
@@ -341,11 +342,13 @@ async def _deal_kodi_actors(gfriends_actor_data, add):
                             actor_name_list = resources.get_actor_data(each)["keyword"]
                             for actor_name in actor_name_list:
                                 if actor_name:
-                                    net_pic_path = gfriends_actor_data.get(f"{actor_name}.jpg")
+                                    net_pic_path = gfriends_actor_data.get(f"{actor_name}.jpg") or gfriends_actor_data.get(
+                                        f"{actor_name}.png"
+                                    )
                                     if net_pic_path:
                                         vedio_actor_path = os.path.join(vedio_actor_folder, each + ".jpg")
                                         if await aiofiles.os.path.isfile(vedio_actor_path):
-                                            if "actor_replace" not in emby_on:
+                                            if EmbyAction.ACTOR_REPLACE not in emby_on:
                                                 success.add(each)
                                                 continue
                                         if "https://" in net_pic_path:

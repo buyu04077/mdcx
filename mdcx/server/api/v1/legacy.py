@@ -22,7 +22,7 @@ from mdcx.models.flags import Flags
 from mdcx.server.config import SAFE_DIRS
 from mdcx.server.signals import signal as server_signal
 from mdcx.storage import WebDavError, format_webdav_uri, is_webdav_uri, normalize_webdav_uri, parse_webdav_uri, webdav_registry
-from mdcx.tools.emby_actor_image import update_emby_actor_photo
+from mdcx.tools.emby_actor_image import refresh_emby_library, test_emby_connection, update_emby_actor_photo
 from mdcx.tools.emby_actor_info import creat_kodi_actors, show_emby_actor_list, update_emby_actor_info
 from mdcx.tools.missing import check_missing_number
 from mdcx.tools.subtitle import add_sub_for_all_video
@@ -655,11 +655,47 @@ async def maintain_media_assets(body: MediaAssetsBody):
 # ==================== Batch 2: Emby / Jellyfin / Kodi 演员工具全集 ====================
 
 
+class EmbyConnectionBody(BaseModel):
+    server_type: Literal["emby", "jellyfin"] | None = Field(default=None, description="服务器类型（留空读当前配置）")
+    emby_url: str | None = Field(default=None, description="服务器地址（留空读当前配置）")
+    api_key: str | None = Field(default=None, description="API Key（留空读当前配置）")
+    user_id: str | None = Field(default=None, description="User ID（选填）")
+
+
+@router.post("/emby/test", summary="测试 Emby / Jellyfin 连通性", operation_id="testEmbyConnection")
+async def api_test_emby_connection(body: EmbyConnectionBody | None = None):
+    """直连测试 Emby / Jellyfin 地址与 API Key，并返回服务器版本及缺失头像统计"""
+    payload = body or EmbyConnectionBody()
+    return await test_emby_connection(
+        server_type=payload.server_type,
+        emby_url=payload.emby_url,
+        api_key=payload.api_key,
+        user_id=payload.user_id,
+    )
+
+
+@router.post("/emby/refresh", summary="通知 Emby / Jellyfin 刷新媒体库", operation_id="refreshEmbyLibrary")
+async def api_refresh_emby_library(body: EmbyConnectionBody | None = None):
+    """直连通知 Emby / Jellyfin 后台扫描新入库影片，便于随后补全新增演员头像"""
+    payload = body or EmbyConnectionBody()
+    ok, message = await refresh_emby_library(
+        server_type=payload.server_type,
+        emby_url=payload.emby_url,
+        api_key=payload.api_key,
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=message)
+    server_signal.show_log_text(f"🔄 {message}")
+    return {"ok": True, "message": message}
+
+
 @router.get("/actors", summary="查看媒体服务器演员名单", operation_id="getActors")
 async def get_actors(mode: Annotated[int, Query(ge=0, le=2, description="0=全部 1=缺资料 2=缺头像")] = 0):
     """查看 emby/jellyfin 中符合条件的演员名单（结果输出至实时日志）"""
+    # show_emby_actor_list 内部 mode+1: 1=全部, 7=没有信息, 9=没有头像
+    mode_map = {0: 0, 1: 6, 2: 8}
     try:
-        executor.submit(show_emby_actor_list(mode))
+        executor.submit(show_emby_actor_list(mode_map.get(mode, 0)))
         return {"message": "查询演员名单任务已启动，请前往实时日志查看结果。"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -667,10 +703,13 @@ async def get_actors(mode: Annotated[int, Query(ge=0, le=2, description="0=全�
 
 @router.post("/actors/complete", summary="一键补全演员信息与头像", operation_id="completeActors")
 async def complete_actors():
-    """同时补全 emby/jellyfin 演员资料与头像"""
+    """按顺序补全 emby/jellyfin 演员资料与头像（避免重复执行）"""
+    async def _run_both():
+        await update_emby_actor_info(auto_photo=False)
+        await update_emby_actor_photo()
+
     try:
-        executor.submit(update_emby_actor_info())
-        executor.submit(update_emby_actor_photo())
+        executor.submit(_run_both())
         return {"message": "演员资料与头像补全任务已启动，请查看实时日志。"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -679,7 +718,7 @@ async def complete_actors():
 @router.post("/actors/info", summary="仅补全演员资料信息", operation_id="completeActorInfo")
 async def complete_actor_info():
     try:
-        executor.submit(update_emby_actor_info())
+        executor.submit(update_emby_actor_info(auto_photo=False))
         return {"message": "补全演员资料任务已启动，请查看实时日志。"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

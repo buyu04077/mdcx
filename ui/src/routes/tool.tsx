@@ -30,6 +30,7 @@ import {
   apiKodiActors,
   apiMaintainMediaAssets,
   apiMoveVideos,
+  apiRefreshEmbyLibrary,
   apiScrapeSingle,
   apiStartScrape,
   type CookieCheckItem,
@@ -115,6 +116,7 @@ function ToolComponent() {
   const actorPhotoMut = useMutation({ mutationFn: apiCompleteActorPhoto });
   const actorListMut = useMutation({ mutationFn: apiGetActorsList });
   const kodiActorsMut = useMutation({ mutationFn: apiKodiActors });
+  const refreshEmbyMut = useMutation({ mutationFn: () => apiRefreshEmbyLibrary() });
 
   // 07 网站镜像 & 真实 Cookie / Token 检测
   const [site, setSite] = useState<Website>("javdb");
@@ -699,6 +701,16 @@ function ToolComponent() {
 
             {/* Emby / Jellyfin Actions */}
             <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+              <Button
+                variant="outlined"
+                size="small"
+                onClick={() =>
+                  runAndLog(() => refreshEmbyMut.mutateAsync(), "正在通知媒体服务器扫描刷新媒体库...", false)
+                }
+                disabled={refreshEmbyMut.isPending}
+              >
+                通知刷新媒体库
+              </Button>
               <Button
                 variant="outlined"
                 size="small"

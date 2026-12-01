@@ -127,7 +127,7 @@ class AsyncWebClient:
                     resp: Response = await self.curl_session.request(
                         method,
                         url,
-                        proxy=self.proxy if use_proxy else None,
+                        proxy=self.proxy if use_proxy else "",
                         headers=headers,
                         cookies=cookies,
                         data=data,

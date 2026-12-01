@@ -16,7 +16,14 @@ import {
 } from "@mui/material";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { apiCheckCookies, type CookieCheckItem } from "@/api/studioApi";
+import {
+  apiCheckCookies,
+  apiCompleteActorPhoto,
+  apiRefreshEmbyLibrary,
+  apiTestEmbyConnection,
+  type CookieCheckItem,
+  type EmbyTestResponse,
+} from "@/api/studioApi";
 import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
 import { GlobeIcon, SparklesIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
@@ -103,6 +110,10 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
 
   const [cookieChecks, setCookieChecks] = useState<CookieCheckItem[] | null>(null);
   const checkCookiesMut = useMutation({ mutationFn: apiCheckCookies });
+  const [embyTestResult, setEmbyTestResult] = useState<EmbyTestResponse | null>(null);
+  const testEmbyMut = useMutation({ mutationFn: apiTestEmbyConnection });
+  const refreshEmbyMut = useMutation({ mutationFn: apiRefreshEmbyLibrary });
+  const runActorPhotoMut = useMutation({ mutationFn: apiCompleteActorPhoto });
 
   const mediaPaths = (() => {
     const arr = Array.isArray(draftData.media_paths) ? (draftData.media_paths as string[]).filter(Boolean) : [];
@@ -120,6 +131,65 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
 
   const embyOn = Array.isArray(draftData.emby_on) ? (draftData.emby_on as string[]) : [];
   const autoActorPhoto = embyOn.includes("actor_photo_auto");
+  const photoSourceMode: "net" | "local" = embyOn.includes("actor_photo_net") ? "net" : "local";
+  const photoScopeMode: "miss" | "all" = embyOn.includes("actor_photo_all") ? "all" : "miss";
+  const graphisFace = embyOn.includes("graphis_face");
+  const graphisBackdrop = embyOn.includes("graphis_backdrop");
+  const graphisNew = embyOn.includes("graphis_new");
+
+  const toggleEmbyFlag = (flag: string, enabled: boolean) => {
+    const next = enabled ? Array.from(new Set([...embyOn, flag])) : embyOn.filter((x) => x !== flag);
+    onPatch({ emby_on: next });
+  };
+
+  const setEmbyPhotoSource = (mode: "net" | "local") => {
+    const cleaned = embyOn.filter((x) => x !== "actor_photo_net" && x !== "actor_photo_local");
+    onPatch({ emby_on: [...cleaned, mode === "net" ? "actor_photo_net" : "actor_photo_local"] });
+  };
+
+  const setEmbyPhotoScope = (mode: "miss" | "all") => {
+    const cleaned = embyOn.filter((x) => x !== "actor_photo_miss" && x !== "actor_photo_all");
+    onPatch({ emby_on: [...cleaned, mode === "all" ? "actor_photo_all" : "actor_photo_miss"] });
+  };
+
+  const currentEmbyPayload = () => ({
+    server_type: (draftData.server_type === "jellyfin" ? "jellyfin" : "emby") as "emby" | "jellyfin",
+    emby_url: String(draftData.emby_url ?? "").trim(),
+    api_key: String(draftData.api_key ?? "").trim(),
+    user_id: String(draftData.user_id ?? "").trim(),
+  });
+
+  const handleTestEmby = async () => {
+    try {
+      const res = await testEmbyMut.mutateAsync(currentEmbyPayload());
+      setEmbyTestResult(res);
+      if (res.ok) {
+        showSuccess(res.message);
+      } else {
+        showError(res.message);
+      }
+    } catch (error) {
+      showError(`连接测试失败：${error}`);
+    }
+  };
+
+  const handleRefreshEmby = async () => {
+    try {
+      const res = await refreshEmbyMut.mutateAsync(currentEmbyPayload());
+      showSuccess(res.message);
+    } catch (error) {
+      showError(`刷新媒体库失败：${error}`);
+    }
+  };
+
+  const handleRunActorPhoto = async () => {
+    try {
+      const res = await runActorPhotoMut.mutateAsync();
+      showSuccess(res.message);
+    } catch (error) {
+      showError(`启动补全失败：${error}`);
+    }
+  };
 
   const handleApplyPreset = (preset: PresetDef) => {
     onPatch(preset.patch);
@@ -539,14 +609,38 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
 
       {/* 5. Emby / Jellyfin Media Server Card */}
       <Paper sx={cardSx}>
-        <Box>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-            Emby / Jellyfin 媒体库联动（选填）
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            用于刮削完成后自动补全演员头像与演员信息
-          </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+          <Box>
+            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+              Emby / Jellyfin 媒体库与演员头像联动
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              直连内网服务器（不走代理），支持 Gfriends 网络库与 Graphis 高清写真源自动补全头像和背景图
+            </Typography>
+          </Box>
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+            <Button size="small" variant="outlined" disabled={testEmbyMut.isPending} onClick={handleTestEmby}>
+              {testEmbyMut.isPending ? "测试中..." : "测试连接"}
+            </Button>
+            <Button size="small" variant="outlined" disabled={refreshEmbyMut.isPending} onClick={handleRefreshEmby}>
+              {refreshEmbyMut.isPending ? "通知中..." : "刷新媒体库"}
+            </Button>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={runActorPhotoMut.isPending}
+              onClick={handleRunActorPhoto}
+            >
+              {runActorPhotoMut.isPending ? "已启动..." : "立即补全头像"}
+            </Button>
+          </Box>
         </Box>
+
+        {embyTestResult && (
+          <Alert severity={embyTestResult.ok ? "success" : "error"} sx={{ py: 0.4 }}>
+            <Typography variant="caption">{embyTestResult.message}</Typography>
+          </Alert>
+        )}
 
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "140px 1.2fr 1fr 1fr" }, gap: 1.5 }}>
           <FormControl size="small" fullWidth>
@@ -588,21 +682,107 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           />
         </Box>
 
-        <FormControlLabel
-          control={
-            <Switch
+        {/* Avatar Source & Graphis Strategy */}
+        <Box
+          sx={{
+            p: 1.5,
+            borderRadius: 1.5,
+            bgcolor: tokens.surfaceSubtle,
+            border: `1px solid ${tokens.border}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 1.25,
+          }}
+        >
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "1fr 1fr 1fr" }, gap: 1.5 }}>
+            <FormControl size="small" fullWidth>
+              <InputLabel>头像主源</InputLabel>
+              <Select
+                label="头像主源"
+                value={photoSourceMode}
+                onChange={(e) => setEmbyPhotoSource(e.target.value as "net" | "local")}
+              >
+                <MenuItem value="net">Gfriends 在线头像库（需代理连 GitHub）</MenuItem>
+                <MenuItem value="local">本地离线头像目录</MenuItem>
+              </Select>
+            </FormControl>
+
+            <FormControl size="small" fullWidth>
+              <InputLabel>补全范围</InputLabel>
+              <Select
+                label="补全范围"
+                value={photoScopeMode}
+                onChange={(e) => setEmbyPhotoScope(e.target.value as "miss" | "all")}
+              >
+                <MenuItem value="miss">仅补全缺失头像（推荐）</MenuItem>
+                <MenuItem value="all">覆盖刷新全部演员头像</MenuItem>
+              </Select>
+            </FormControl>
+
+            <FormControl
               size="small"
-              checked={autoActorPhoto}
-              onChange={(_, checked) => {
-                const next = checked
-                  ? Array.from(new Set([...embyOn, "actor_photo_auto"]))
-                  : embyOn.filter((x) => x !== "actor_photo_auto");
-                onPatch({ emby_on: next });
-              }}
+              fullWidth
+              disabled={photoSourceMode !== "net" || (!graphisFace && !graphisBackdrop)}
+            >
+              <InputLabel>Graphis 选图偏好</InputLabel>
+              <Select
+                label="Graphis 选图偏好"
+                value={graphisNew ? "new" : "old"}
+                onChange={(e) => toggleEmbyFlag("graphis_new", e.target.value === "new")}
+              >
+                <MenuItem value="new">优先最新一期写真（推荐）</MenuItem>
+                <MenuItem value="old">优先最早经典写真</MenuItem>
+              </Select>
+            </FormControl>
+          </Box>
+
+          {photoSourceMode === "local" && (
+            <TextField
+              size="small"
+              fullWidth
+              label="本地离线头像文件夹路径"
+              placeholder="例如 D:\ActorPhotos（内含 <演员名>.jpg/.png）"
+              value={String(draftData.actor_photo_folder ?? "")}
+              onChange={(e) => onPatch({ actor_photo_folder: e.target.value })}
+              slotProps={{ input: { className: "mono" } }}
             />
-          }
-          label={<Typography variant="caption">刮削完成后自动同步 Emby/Jellyfin 演员头像</Typography>}
-        />
+          )}
+
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 2 }}>
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  checked={autoActorPhoto}
+                  onChange={(_, checked) => toggleEmbyFlag("actor_photo_auto", checked)}
+                />
+              }
+              label={<Typography variant="caption">刮削后自动刷新 Emby 并补全头像</Typography>}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  disabled={photoSourceMode !== "net"}
+                  checked={graphisFace}
+                  onChange={(_, checked) => toggleEmbyFlag("graphis_face", checked)}
+                />
+              }
+              label={<Typography variant="caption">优先使用 Graphis 高清头像（未命中回退 Gfriends）</Typography>}
+            />
+            <FormControlLabel
+              control={
+                <Switch
+                  size="small"
+                  disabled={photoSourceMode !== "net"}
+                  checked={graphisBackdrop}
+                  onChange={(_, checked) => toggleEmbyFlag("graphis_backdrop", checked)}
+                />
+              }
+              label={<Typography variant="caption">优先使用 Graphis 高清写真背景图</Typography>}
+            />
+          </Box>
+        </Box>
       </Paper>
     </Box>
   );
