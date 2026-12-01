@@ -21,6 +21,7 @@ from mdcx.models.enums import FileMode
 from mdcx.models.flags import Flags
 from mdcx.server.config import SAFE_DIRS
 from mdcx.server.signals import signal as server_signal
+from mdcx.storage import WebDavError, format_webdav_uri, is_webdav_uri, normalize_webdav_uri, parse_webdav_uri, webdav_registry
 from mdcx.tools.emby_actor_image import update_emby_actor_photo
 from mdcx.tools.emby_actor_info import creat_kodi_actors, show_emby_actor_list, update_emby_actor_info
 from mdcx.tools.missing import check_missing_number
@@ -106,34 +107,55 @@ class ScrapeFileBody(BaseModel):
     number: str = ""
 
 
-@router.post("/scrape/single", summary="单文件刮削 / 单条重刮", operation_id="scrapeSingleFile")
+@router.post("/scrape/single", summary="单文件刮削 / 单条重刮（支持本地与 WebDAV）", operation_id="scrapeSingleFile")
 async def scrape_single(body: ScrapeFileBody):
-    p = Path(body.path)
-    check_path_access(p, *get_allowed_media_dirs())
-    if not p.is_file():
-        raise HTTPException(status_code=404, detail=f"文件不存在: {body.path}")
+    raw_path = body.path.strip()
+    target_path: Path
+    if is_webdav_uri(raw_path):
+        uri = normalize_webdav_uri(raw_path)
+        try:
+            async with webdav_registry.create_client(uri.profile_id) as client:
+                st = await client.stat(uri.remote_path)
+                if st is None or st.is_dir:
+                    raise HTTPException(status_code=404, detail=f"WebDAV 远程文件不存在: {uri}")
+        except HTTPException:
+            raise
+        except (KeyError, ValueError, WebDavError) as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        target_path = uri  # type: ignore[assignment]
+    else:
+        p = Path(raw_path)
+        check_path_access(p, *get_allowed_media_dirs())
+        if not p.is_file():
+            raise HTTPException(status_code=404, detail=f"文件不存在: {body.path}")
+        target_path = p
 
     url_str = body.url.strip()
     number_str = body.number.strip()
-    if not url_str and not number_str:
-        raise HTTPException(status_code=400, detail="请至少提供目标 URL 或指定番号。")
 
     try:
+        Flags.stop_other = False
         if url_str:
             website, _ = deal_url(url_str)
             if not website:
                 raise HTTPException(status_code=400, detail="不支持的目标网站 URL。")
             if number_str:
-                Flags.again_dic[p] = (number_str, url_str, website)
+                Flags.again_dic[target_path] = (number_str, url_str, website)
                 again_search()
             else:
-                Flags.single_file_path = p
+                Flags.single_file_path = target_path
                 Flags.appoint_url = url_str
                 Flags.website_name = website
                 start_new_scrape(FileMode.Single)
-        else:
-            Flags.again_dic[p] = (number_str, "", "")
+        elif number_str:
+            Flags.again_dic[target_path] = (number_str, "", "")
             again_search()
+        else:
+            # 未手动指定番号和 URL 时，按文件名自动提取番号进行单文件刮削
+            Flags.single_file_path = target_path
+            Flags.appoint_url = ""
+            Flags.website_name = ""
+            start_new_scrape(FileMode.Single)
         return {"message": "Single file scraping started."}
     except HTTPException:
         raise
@@ -239,107 +261,156 @@ def _resolve_nfo_path(raw_path: str) -> Path:
     return p
 
 
-@router.get("/nfo", summary="读取 NFO 元数据", operation_id="readNfo")
-async def read_nfo(path: Annotated[str, Query(description="视频文件路径或 .nfo 文件路径")]) -> NfoData:
+def _parse_nfo_xml_bytes(xml_bytes: bytes, nfo_path_str: str) -> NfoData:
+    parser = etree.XMLParser(recover=True, remove_blank_text=True)
+    root = etree.fromstring(xml_bytes, parser=parser)
+    if root is None:
+        raise ValueError("NFO 文件内容为空")
+
+    def get_text(tag: str) -> str:
+        el = root.find(tag)
+        return (el.text or "").strip() if el is not None else ""
+
+    actors = [
+        (a.findtext("name") or "").strip()
+        for a in root.findall("actor")
+        if (a.findtext("name") or "").strip()
+    ]
+    tags = [(t.text or "").strip() for t in root.findall("tag") if (t.text or "").strip()]
+    if not tags:
+        tags = [(g.text or "").strip() for g in root.findall("genre") if (g.text or "").strip()]
+
+    return NfoData(
+        nfo_path=nfo_path_str,
+        number=get_text("num") or get_text("id"),
+        title=get_text("title"),
+        originaltitle=get_text("originaltitle"),
+        actor=",".join(actors),
+        year=get_text("year"),
+        release=get_text("release") or get_text("releasedate") or get_text("premiered"),
+        runtime=get_text("runtime"),
+        studio=get_text("studio") or get_text("maker"),
+        series=get_text("set") or get_text("series"),
+        tag=",".join(tags),
+        outline=get_text("outline") or get_text("plot"),
+        originalplot=get_text("originalplot"),
+    )
+
+
+def _update_nfo_xml_bytes(existing_xml: bytes, body: NfoData) -> bytes:
+    parser = etree.XMLParser(recover=True, remove_blank_text=True)
+    root = etree.fromstring(existing_xml, parser=parser) if existing_xml.strip() else None
+    if root is None:
+        root = etree.Element("movie")
+    tree = etree.ElementTree(root)
+
+    def set_text(tag: str, value: str):
+        el = root.find(tag)
+        if el is None:
+            el = etree.SubElement(root, tag)
+        el.text = value
+
+    set_text("title", body.title)
+    set_text("originaltitle", body.originaltitle)
+    set_text("num", body.number)
+    set_text("year", body.year)
+    set_text("release", body.release)
+    set_text("releasedate", body.release)
+    set_text("premiered", body.release)
+    set_text("runtime", body.runtime)
+    set_text("studio", body.studio)
+    set_text("outline", body.outline)
+    set_text("plot", body.outline)
+    if body.originalplot:
+        set_text("originalplot", body.originalplot)
+    if body.series:
+        set_text("series", body.series)
+
+    for old_actor in list(root.findall("actor")):
+        root.remove(old_actor)
+    for name in [a.strip() for a in re.split(r"[,，/]", body.actor) if a.strip()]:
+        actor_el = etree.SubElement(root, "actor")
+        name_el = etree.SubElement(actor_el, "name")
+        name_el.text = name
+
+    for old_tag in list(root.findall("tag")):
+        root.remove(old_tag)
+    for old_genre in list(root.findall("genre")):
+        root.remove(old_genre)
+    for t in [x.strip() for x in re.split(r"[,，]", body.tag) if x.strip()]:
+        tag_el = etree.SubElement(root, "tag")
+        tag_el.text = t
+        genre_el = etree.SubElement(root, "genre")
+        genre_el.text = t
+
+    return etree.tostring(tree, pretty_print=True, xml_declaration=True, encoding="utf-8")
+
+
+@router.get("/nfo", summary="读取 NFO 元数据（支持本地与 WebDAV）", operation_id="readNfo")
+async def read_nfo(path: Annotated[str, Query(description="视频文件路径或 .nfo 文件路径（本地或 webdav://）")]) -> NfoData:
+    if is_webdav_uri(path):
+        try:
+            uri = normalize_webdav_uri(path)
+            profile_id, rpath = parse_webdav_uri(uri)
+            async with webdav_registry.create_client(profile_id) as client:
+                nfo_rpath = rpath if rpath.suffix.lower() == ".nfo" else rpath.with_suffix(".nfo")
+                st = await client.stat(nfo_rpath)
+                if st is None or st.is_dir:
+                    # 若传入的是目录，查找其中首个 .nfo
+                    dir_st = await client.stat(rpath)
+                    if dir_st is not None and dir_st.is_dir:
+                        entries = await client.list_dir(rpath)
+                        nfos = [e for e in entries if not e.is_dir and e.name.lower().endswith(".nfo")]
+                        if nfos:
+                            nfo_rpath = nfos[0].path
+                        else:
+                            raise HTTPException(status_code=404, detail=f"远程目录中未找到 NFO 文件: {rpath}")
+                    else:
+                        raise HTTPException(status_code=404, detail=f"未找到对应的远程 NFO 文件: {nfo_rpath.name}")
+                xml_bytes = await client.read_bytes(nfo_rpath)
+            return _parse_nfo_xml_bytes(xml_bytes, str(format_webdav_uri(profile_id, nfo_rpath)))
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"读取远程 NFO 失败: {e}")
+
     nfo_path = _resolve_nfo_path(path)
     if not nfo_path.is_file():
         raise HTTPException(status_code=404, detail=f"未找到对应的 NFO 文件: {nfo_path.name}")
     try:
-        parser = etree.XMLParser(recover=True, remove_blank_text=True)
-        tree = etree.parse(str(nfo_path), parser)
-        root = tree.getroot()
-        if root is None:
-            raise ValueError("NFO 文件内容为空")
-
-        def get_text(tag: str) -> str:
-            el = root.find(tag)
-            return (el.text or "").strip() if el is not None else ""
-
-        actors = [
-            (a.findtext("name") or "").strip()
-            for a in root.findall("actor")
-            if (a.findtext("name") or "").strip()
-        ]
-        tags = [(t.text or "").strip() for t in root.findall("tag") if (t.text or "").strip()]
-        if not tags:
-            tags = [(g.text or "").strip() for g in root.findall("genre") if (g.text or "").strip()]
-
-        return NfoData(
-            nfo_path=nfo_path.as_posix(),
-            number=get_text("num") or get_text("id"),
-            title=get_text("title"),
-            originaltitle=get_text("originaltitle"),
-            actor=",".join(actors),
-            year=get_text("year"),
-            release=get_text("release") or get_text("releasedate") or get_text("premiered"),
-            runtime=get_text("runtime"),
-            studio=get_text("studio") or get_text("maker"),
-            series=get_text("set") or get_text("series"),
-            tag=",".join(tags),
-            outline=get_text("outline") or get_text("plot"),
-            originalplot=get_text("originalplot"),
-        )
+        return _parse_nfo_xml_bytes(nfo_path.read_bytes(), nfo_path.as_posix())
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"解析 NFO 失败: {e}")
 
 
-@router.put("/nfo", summary="保存 NFO 元数据", operation_id="saveNfo")
+@router.put("/nfo", summary="保存 NFO 元数据（支持本地与 WebDAV）", operation_id="saveNfo")
 async def save_nfo(body: NfoData) -> NfoData:
+    if is_webdav_uri(body.nfo_path):
+        try:
+            uri = normalize_webdav_uri(body.nfo_path)
+            profile_id, rpath = parse_webdav_uri(uri)
+            nfo_rpath = rpath if rpath.suffix.lower() == ".nfo" else rpath.with_suffix(".nfo")
+            async with webdav_registry.create_client(profile_id) as client:
+                try:
+                    existing = await client.read_bytes(nfo_rpath)
+                except WebDavError:
+                    existing = b"<movie/>"
+                xml_bytes = _update_nfo_xml_bytes(existing, body)
+                await client.write_bytes(nfo_rpath, xml_bytes, ensure_parent=True)
+            server_signal.show_log_text(f"💾 已保存远程 WebDAV NFO 修改: {nfo_rpath.name}")
+            return body
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"保存远程 NFO 失败: {e}")
+
     nfo_path = _resolve_nfo_path(body.nfo_path)
     if not nfo_path.is_file():
         raise HTTPException(status_code=404, detail=f"NFO 文件不存在: {body.nfo_path}")
     try:
-        parser = etree.XMLParser(recover=True, remove_blank_text=True)
-        tree = etree.parse(str(nfo_path), parser)
-        root = tree.getroot()
-        if root is None:
-            root = etree.Element("movie")
-            tree = etree.ElementTree(root)
-
-        def set_text(tag: str, value: str):
-            el = root.find(tag)
-            if el is None:
-                el = etree.SubElement(root, tag)
-            el.text = value
-
-        set_text("title", body.title)
-        set_text("originaltitle", body.originaltitle)
-        set_text("num", body.number)
-        set_text("year", body.year)
-        set_text("release", body.release)
-        set_text("releasedate", body.release)
-        set_text("premiered", body.release)
-        set_text("runtime", body.runtime)
-        set_text("studio", body.studio)
-        set_text("outline", body.outline)
-        set_text("plot", body.outline)
-        if body.originalplot:
-            set_text("originalplot", body.originalplot)
-        if body.series:
-            set_text("series", body.series)
-
-        # 重建 actor 节点
-        for old_actor in list(root.findall("actor")):
-            root.remove(old_actor)
-        for name in [a.strip() for a in re.split(r"[,，/]", body.actor) if a.strip()]:
-            actor_el = etree.SubElement(root, "actor")
-            name_el = etree.SubElement(actor_el, "name")
-            name_el.text = name
-
-        # 重建 tag / genre 节点
-        for old_tag in list(root.findall("tag")):
-            root.remove(old_tag)
-        for old_genre in list(root.findall("genre")):
-            root.remove(old_genre)
-        for t in [x.strip() for x in re.split(r"[,，]", body.tag) if x.strip()]:
-            tag_el = etree.SubElement(root, "tag")
-            tag_el.text = t
-            genre_el = etree.SubElement(root, "genre")
-            genre_el.text = t
-
-        xml_bytes = etree.tostring(tree, pretty_print=True, xml_declaration=True, encoding="utf-8")
+        xml_bytes = _update_nfo_xml_bytes(nfo_path.read_bytes(), body)
         nfo_path.write_bytes(xml_bytes)
         server_signal.show_log_text(f"💾 已保存 NFO 修改: {nfo_path.name}")
         return body
