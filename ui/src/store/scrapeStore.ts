@@ -90,6 +90,14 @@ interface ScrapeStore {
   clearNetLogs: () => void;
   setFailedLines: (text: string) => void;
   appendFailedLine: (text: string) => void;
+  hydrateSnapshot: (snap: {
+    running: boolean;
+    progress: number;
+    status_text: string;
+    queue: { status: "succ" | "fail"; show_data: ShowDataPayload | null; real_number: string; timestamp?: string }[];
+    failed_lines: string[];
+  }) => void;
+  loadHistoryItems: (items: ScrapeQueueItem[]) => void;
   clearQueue: () => void;
   triggerGlobalHidePreview: () => void;
 }
@@ -220,6 +228,27 @@ export const useScrapeStore = create<ScrapeStore>()(
       set((state) => ({
         failedLines: [...state.failedLines, text.trim()].filter(Boolean),
       })),
+
+    hydrateSnapshot: (snap) =>
+      set((state) => {
+        const hydratedItems: ScrapeQueueItem[] = [];
+        for (const ev of snap.queue || []) {
+          const item = toQueueItem(ev.status === "succ" ? "done" : "failed", ev.show_data, ev.real_number);
+          if (item) {
+            if (ev.timestamp) item.timestamp = ev.timestamp;
+            hydratedItems.push(item);
+          }
+        }
+        return {
+          isRunning: snap.running,
+          progress: snap.progress,
+          statusText: snap.status_text || state.statusText,
+          items: state.items.length > 0 ? state.items : hydratedItems,
+          failedLines: state.failedLines.length > 0 ? state.failedLines : snap.failed_lines || [],
+        };
+      }),
+
+    loadHistoryItems: (items) => set({ items }),
 
     clearQueue: () => set({ items: [], progress: 0, isRunning: false, statusText: "就绪" }),
 

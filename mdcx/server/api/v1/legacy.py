@@ -101,6 +101,12 @@ async def get_scrape_status() -> ScrapeStatusResponse:
     )
 
 
+@router.get("/scrape/snapshot", summary="获取实时工作台与日志回放快照", operation_id="getScrapeSnapshot")
+async def get_scrape_snapshot():
+    """供前端刷新或新设备接入时立即回放当前运行态、队列与近期日志。"""
+    return server_signal.get_snapshot()
+
+
 class ScrapeFileBody(BaseModel):
     path: str
     url: str = ""

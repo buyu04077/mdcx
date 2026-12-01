@@ -13,6 +13,7 @@ interface LogStore {
 
   // Actions
   addLog: (log: WebSocketMessage<LogEntry>) => void;
+  hydrateLogs: (logs: WebSocketMessage<LogEntry>[]) => void;
   clearLogs: () => void;
 }
 
@@ -28,6 +29,12 @@ export const useLogStore = create<LogStore>()(
           return { logs: newLogs.slice(-1000) };
         }
         return { logs: newLogs };
+      }),
+
+    hydrateLogs: (incoming) =>
+      set((state) => {
+        if (state.logs.length > 0 || incoming.length === 0) return state;
+        return { logs: incoming.slice(-1000) };
       }),
 
     clearLogs: () => set({ logs: [] }),

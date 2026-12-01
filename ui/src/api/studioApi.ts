@@ -12,6 +12,24 @@ export interface ScrapeStatusResponse {
   failed_count: number;
 }
 
+export interface ScrapeSnapshotResponse {
+  running: boolean;
+  progress: number;
+  status_text: string;
+  queue: {
+    status: "succ" | "fail";
+    show_data: Record<string, unknown> | null;
+    real_number: string;
+    timestamp?: string;
+  }[];
+  logs: {
+    type: string;
+    data: { name: string; data: string | object | null };
+    timestamp: string;
+  }[];
+  failed_lines: string[];
+}
+
 export interface SuccessListResponse {
   items: string[];
   total: number;
@@ -59,6 +77,65 @@ export interface ConfigListResponse {
   configs: string[];
 }
 
+export interface SchedulerStatusResponse {
+  enabled: boolean;
+  interval_minutes: number;
+  is_scraping: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_status: string;
+  run_count: number;
+}
+
+export interface HistorySummaryResponse {
+  total_runs: number;
+  total_items: number;
+  success_items: number;
+  failed_items: number;
+}
+
+export interface HistoryRunItem {
+  id: number;
+  trigger_mode: string;
+  storage_type: string;
+  source_paths: string[];
+  success_folder: string;
+  failed_folder: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_sec: number;
+  status: string;
+  total_count: number;
+  success_count: number;
+  failed_count: number;
+}
+
+export interface HistoryRecordItem {
+  id: number;
+  run_id: number;
+  number: string;
+  title: string;
+  original_title: string;
+  actor: string;
+  release_date: string;
+  runtime: string;
+  studio: string;
+  series: string;
+  definition: string;
+  website: string;
+  tags: string;
+  file_path: string;
+  output_path: string;
+  poster_path: string;
+  thumb_path: string;
+  poster_url: string;
+  thumb_url: string;
+  outline: string;
+  status: "succ" | "fail";
+  error_reason: string;
+  created_at: string;
+}
+
 export async function apiStartScrape(useRemain = false): Promise<{ message: string }> {
   const { data } = await client.post<Ok<{ message: string }>, unknown, true>({
     url: "/api/v1/legacy/scrape",
@@ -84,6 +161,16 @@ export async function apiStopScrape(): Promise<{ message: string }> {
 export async function apiGetScrapeStatus(): Promise<ScrapeStatusResponse> {
   const { data } = await client.get<Ok<ScrapeStatusResponse>, unknown, true>({
     url: "/api/v1/legacy/scrape/status",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiGetScrapeSnapshot(): Promise<ScrapeSnapshotResponse> {
+  const { data } = await client.get<Ok<ScrapeSnapshotResponse>, unknown, true>({
+    url: "/api/v1/legacy/scrape/snapshot",
     responseType: "json",
     security: API_SECURITY,
     throwOnError: true,
@@ -301,6 +388,103 @@ export async function apiKodiActors(add: boolean): Promise<{ message: string }> 
     url: "/api/v1/legacy/actors/kodi",
     body: { add },
     headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+// ==================== P1: Web 定时巡检调度器 ====================
+
+export async function apiGetSchedulerStatus(): Promise<SchedulerStatusResponse> {
+  const { data } = await client.get<Ok<SchedulerStatusResponse>, unknown, true>({
+    url: "/api/v1/scheduler/status",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiUpdateSchedulerConfig(body: {
+  enabled: boolean;
+  interval_minutes: number;
+}): Promise<SchedulerStatusResponse> {
+  const { data } = await client.put<Ok<SchedulerStatusResponse>, unknown, true>({
+    url: "/api/v1/scheduler/config",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiRunSchedulerNow(): Promise<{ message: string; status: SchedulerStatusResponse }> {
+  const { data } = await client.post<Ok<{ message: string; status: SchedulerStatusResponse }>, unknown, true>({
+    url: "/api/v1/scheduler/run-now",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+// ==================== P2: SQLite 任务历史持久化 ====================
+
+export async function apiGetHistorySummary(): Promise<HistorySummaryResponse> {
+  const { data } = await client.get<Ok<HistorySummaryResponse>, unknown, true>({
+    url: "/api/v1/history/summary",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiListHistoryRuns(limit = 30, offset = 0): Promise<{ runs: HistoryRunItem[]; total: number }> {
+  const { data } = await client.get<Ok<{ runs: HistoryRunItem[]; total: number }>, unknown, true>({
+    url: "/api/v1/history/runs",
+    query: { limit, offset },
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiListHistoryItems(params?: {
+  run_id?: number;
+  status?: "succ" | "fail";
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ items: HistoryRecordItem[]; total: number }> {
+  const { data } = await client.get<Ok<{ items: HistoryRecordItem[]; total: number }>, unknown, true>({
+    url: "/api/v1/history/items",
+    query: params,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiDeleteHistoryRun(runId: number): Promise<{ message: string }> {
+  const { data } = await client.delete<Ok<{ message: string }>, unknown, true>({
+    url: `/api/v1/history/runs/${runId}`,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiClearHistory(): Promise<{ message: string }> {
+  const { data } = await client.delete<Ok<{ message: string }>, unknown, true>({
+    url: "/api/v1/history/clear",
     responseType: "json",
     security: API_SECURITY,
     throwOnError: true,

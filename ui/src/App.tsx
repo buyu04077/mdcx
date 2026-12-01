@@ -17,13 +17,26 @@ declare module "@tanstack/react-router" {
   }
 }
 
+// 同步预注入已保存的 API Key，避免 F5 刷新首屏请求早于 useEffect 触发 401 误清空登录态
+const savedApiKey = typeof window !== "undefined" ? localStorage.getItem("apiKey") : null;
+client.setConfig({
+  baseURL: import.meta.env.PROD ? "" : import.meta.env.PUBLIC_DEV_API_URL,
+  auth: savedApiKey || undefined,
+});
+
 // Add interceptor to handle invalid API Key
 client.instance.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem("apiKey");
-      router.navigate({ to: "/auth" });
+      client.setConfig({
+        baseURL: import.meta.env.PROD ? "" : import.meta.env.PUBLIC_DEV_API_URL,
+        auth: undefined,
+      });
+      if (window.location.pathname !== "/auth") {
+        router.navigate({ to: "/auth" });
+      }
     }
     return Promise.reject(error);
   },

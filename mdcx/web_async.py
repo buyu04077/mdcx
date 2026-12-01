@@ -17,18 +17,27 @@ from PIL import Image
 
 class AsyncWebLimiters:
     def __init__(self):
-        self.limiters: dict[str, AsyncLimiter] = {
-            "127.0.0.1": AsyncLimiter(300, 1),
-            "localhost": AsyncLimiter(300, 1),
+        self._limiters: dict[tuple[int, str], AsyncLimiter] = {}
+        self._overrides: dict[str, tuple[float, float]] = {
+            "127.0.0.1": (300, 1),
+            "localhost": (300, 1),
         }
 
     def get(self, key: str, rate: float = 5, period: float = 1) -> AsyncLimiter:
-        """默认对所有域名启用 5 req/s 的速率限制"""
-        return self.limiters.setdefault(key, AsyncLimiter(rate, period))
+        """按当前事件循环隔离限流器，避免跨 event loop 复用告警，默认 5 req/s。"""
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        cache_key = (loop_id, key)
+        if cache_key not in self._limiters:
+            eff_rate, eff_period = self._overrides.get(key, (rate, period))
+            self._limiters[cache_key] = AsyncLimiter(eff_rate, eff_period)
+        return self._limiters[cache_key]
 
     def remove(self, key: str):
-        if key in self.limiters:
-            del self.limiters[key]
+        for cache_key in [k for k in self._limiters if k[1] == key]:
+            del self._limiters[cache_key]
 
 
 class AsyncWebClient:
