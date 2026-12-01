@@ -21,6 +21,10 @@ class Config(BaseSettings):
     api_key_: str | None = Field(default=None, init_var=True)
     api_key: str = ""
     safe_dirs: str | None = Field(default=None, description="逗号分隔的路径列表, 指定哪些目录可以被访问.")
+    cors_origins: str = Field(
+        default="http://localhost:3010,http://127.0.0.1:3010,http://localhost:8000,http://127.0.0.1:8000",
+        description="逗号分隔的允许跨域来源列表；如需放开全部可设为 '*'",
+    )
 
     dev: bool = Field(default=False)
 
@@ -77,6 +81,7 @@ try:
     API_KEY_HEADER = "X-API-KEY"
     API_KEY = settings.api_key
     SAFE_DIRS = settings.safe_dirs_list
+    CORS_ORIGINS = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["*"]
     WS_PROTOCOL = "v1.mdcx"
 except ValidationError as e:
     print(f"服务器配置验证失败: {e}")

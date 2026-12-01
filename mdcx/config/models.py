@@ -641,27 +641,31 @@ class Config(BaseModel):
     actors_name: str = Field(default="", title="演员名称")
     netdisk_path: str = Field(default="", title="网盘路径")
     localdisk_path: str = Field(default="", title="本地磁盘路径")
-    window_title: str = Field(default="hide", title="窗口标题")
+    window_title: str = Field(default="hide", title="窗口标题（已废弃）")
     switch_on: list[Switch] = Field(
         default_factory=lambda: [
-            Switch.AUTO_EXIT,
             Switch.REST_SCRAPE,
-            Switch.TIMED_SCRAPE,
             Switch.REMAIN_TASK,
-            Switch.SHOW_DIALOG_STOP_SCRAPE,
             Switch.SORT_DEL,
             Switch.THEPORNDB_NO_HASH,
-            Switch.HIDE_DOCK,
             Switch.PASSTHROUGH,
-            Switch.HIDE_MENU,
-            Switch.DARK_MODE,
             Switch.COPY_NETDISK_NFO,
-            Switch.SHOW_LOGS,
-            Switch.HIDE_NONE,
         ],
         title="功能开关",
     )
-    timed_interval: timedelta = Field(default=timedelta(minutes=30), title="定时器间隔")
+    timed_interval: timedelta = Field(default=timedelta(minutes=30), title="定时器间隔（旧版兼容）")
+    timed_scrape_enabled: bool = Field(
+        default=False,
+        title="启用 Web 定时自动巡检刮削",
+        description="开启后按设定间隔自动扫描待刮削目录并执行整理（配合清空源目录实现 NAS 无人值守整理）。",
+    )
+    timed_scrape_interval_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=1440,
+        title="定时巡检间隔（分钟）",
+        description="自动巡检的触发间隔，范围 1 - 1440 分钟。",
+    )
     rest_count: int = Field(default=20, title="休息计数")
     rest_time: timedelta = Field(default=timedelta(), title="休息时间")
     # statement: int = Field(default=3, title="声明")

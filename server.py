@@ -14,32 +14,46 @@ def init():
 
     var.is_server = True
 
-    # 使用 ServerSignals 替代默认信号
+    # 使用 ServerSignals 替代默认信号并挂接 SQLite 历史持久化钩子
     from mdcx.server.signals import signal
     from mdcx.signals import set_signal
+    from mdcx.storage.history_db import history_db
 
     set_signal(signal)
+    if not signal._on_run_start:
+        signal.register_history_hooks(
+            on_start=lambda trigger: history_db.start_run(trigger_mode=trigger),
+            on_item=lambda st, data, num: history_db.record_item(st, data, num),
+            on_end=lambda stopped: history_db.finish_run(stopped=stopped),
+        )
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from mdcx.server.scheduler import scrape_scheduler
     from mdcx.server.signals import signal
 
     signal.set_event_loop(asyncio.get_running_loop())
-    yield
+    scrape_scheduler.start()
+    try:
+        yield
+    finally:
+        await scrape_scheduler.stop()
 
 
 def create_app() -> FastAPI:
     init()
 
     from mdcx.server.api.v1 import api
+    from mdcx.server.config import CORS_ORIGINS
     from mdcx.server.ws.auth import WebSocketProtocolBearerMiddleware
 
     app = FastAPI(title="MDCx API", version="2.0.0", lifespan=lifespan)
+    allow_all = "*" in CORS_ORIGINS
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
+        allow_origins=["*"] if allow_all else CORS_ORIGINS,
+        allow_credentials=not allow_all,
         allow_methods=["*"],
         allow_headers=["*"],
     )

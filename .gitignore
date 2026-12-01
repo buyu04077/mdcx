@@ -176,6 +176,9 @@ test.v2.json
 MDCx.config
 webdav_profiles.json
 webdav_profiles.json.tmp
+mdcx_history.db
+mdcx_history.db-wal
+mdcx_history.db-shm
 userdata/
 Log/
 

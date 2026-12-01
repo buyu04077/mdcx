@@ -35,6 +35,8 @@ async def get_config() -> Config:
 
 @router.put("/", operation_id="updateConfig", summary="更新配置")
 async def update_config(new_config: Config) -> Config:
+    from mdcx.server.scheduler import scrape_scheduler
+
     from .files import _validate_scrape_dir_relations
 
     _validate_scrape_dir_relations(
@@ -44,6 +46,7 @@ async def update_config(new_config: Config) -> Config:
     )
     manager.config = new_config
     manager.save()
+    scrape_scheduler.notify_config_changed()
     return manager.config
 
 
