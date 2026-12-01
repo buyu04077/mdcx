@@ -16,6 +16,8 @@ export interface ScrapeSnapshotResponse {
   running: boolean;
   progress: number;
   status_text: string;
+  current_file_path?: string;
+  result_text?: string;
   queue: {
     status: "succ" | "fail";
     show_data: Record<string, unknown> | null;

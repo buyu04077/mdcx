@@ -63,7 +63,8 @@ def _extract_emby_actor_list_url(
     user_id: str = "",
 ) -> tuple[str, str]:
     base, prefix, server_name = _build_emby_base_prefix(server_type, emby_url)
-    url = f"{base}{prefix}/Persons?api_key={urllib.parse.quote(api_key, safe='')}"
+    # 仅拉取 Actor（演员），过滤导演/编剧等非演职人员，避免大量无头像误报刷屏
+    url = f"{base}{prefix}/Persons?api_key={urllib.parse.quote(api_key, safe='')}&PersonTypes=Actor"
     if user_id:
         url += f"&userid={urllib.parse.quote(user_id, safe='')}"
     return url, server_name
@@ -186,8 +187,9 @@ async def refresh_emby_library(
     return True, f"已通知 {server_label} 开始后台扫描刷新媒体库"
 
 
-async def update_emby_actor_photo() -> None:
-    signal.change_buttons_status.emit()
+async def update_emby_actor_photo(*, emit_button_status: bool = True) -> None:
+    if emit_button_status:
+        signal.change_buttons_status.emit()
     try:
         server_type = manager.config.server_type
         if "emby" == server_type:
@@ -201,7 +203,8 @@ async def update_emby_actor_photo() -> None:
         if gfriends_actor_data is not False and gfriends_actor_data is not None:
             await _update_emby_actor_photo_execute(actor_list, gfriends_actor_data)
     finally:
-        signal.reset_buttons_status.emit()
+        if emit_button_status:
+            signal.reset_buttons_status.emit()
 
 
 async def _get_emby_actor_list() -> list[dict]:
@@ -602,12 +605,12 @@ async def _update_emby_actor_photo_execute(actor_list: list[dict], gfriends_acto
         if not pic_source:
             if actor_imagetages:
                 signal.show_log_text(
-                    f"\n{deal_percent} ✅ {i}/{count_all} 没有找到新头像，保留原有头像！ 👩🏻 {actor_name} {logs}\n{actor_homepage}"
+                    f"⏭ [{i}/{count_all} · {deal_percent}] {actor_name} 未找到新头像，保留原头像\n{actor_homepage}"
                 )
                 succ += 1
                 continue
             signal.show_log_text(
-                f"\n{deal_percent} 🔴 {i}/{count_all} 没有找到头像！ 👩🏻 {actor_name}  {logs}\n{actor_homepage}"
+                f"⚠️ [{i}/{count_all} · {deal_percent}] {actor_name} 未找到头像资源（已跳过）\n{actor_homepage}"
             )
             fail += 1
             continue
@@ -679,12 +682,12 @@ async def _update_emby_actor_photo_execute(actor_list: list[dict], gfriends_acto
             logs = "✅ 使用 Graphis 高清头像和背景！"
 
         signal.show_log_text(
-            f"\n{deal_percent} ✅ {i}/{count_all} 头像更新成功！ 👩🏻 {actor_name}  {logs}{bg_note}\n{actor_homepage}"
+            f"✅ [{i}/{count_all} · {deal_percent}] {actor_name} 头像更新成功 — {logs.strip()}{bg_note}\n{actor_homepage}"
         )
         succ += 1
 
     signal.show_log_text(
-        f"\n\n 🎉🎉🎉 演员头像补全完成！用时: {get_used_time(start_time)}秒 成功: {succ} 失败: {fail} 跳过: {skip}\n"
+        f"🎉 Emby/Jellyfin 演员头像补全完成：成功 {succ} · 未匹配 {fail} · 已有跳过 {skip} · 用时 {get_used_time(start_time)}s"
     )
 
 

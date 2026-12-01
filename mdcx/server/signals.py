@@ -1,4 +1,5 @@
 import asyncio
+import re
 import threading
 import time
 from collections import deque
@@ -11,6 +12,15 @@ from typing import Any, Literal
 from ..models.types import ShowData
 from .ws.manager import websocket_manager
 from .ws.types import MessageType, WebSocketMessage
+
+_NOISE_LINE_RE = re.compile(r"^[\s=\-_*👇👆]+$")
+
+
+def _is_noise_log(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    cleaned = val.strip()
+    return not cleaned or bool(_NOISE_LINE_RE.match(cleaned))
 
 
 def _jsonify(val: Any) -> Any:
@@ -43,8 +53,10 @@ class ServerSignals:
         self.is_scraping = False
         self.current_progress = 0
         self.current_status_text = "就绪"
+        self.current_file_path = ""
+        self.current_result_text = ""
         self.current_trigger_mode: str = "manual"
-        self.recent_logs: deque[dict[str, Any]] = deque(maxlen=400)
+        self.recent_logs: deque[dict[str, Any]] = deque(maxlen=1000)
         self.recent_queue: deque[dict[str, Any]] = deque(maxlen=250)
         self.recent_failed_lines: list[str] = []
         self._main_loop: asyncio.AbstractEventLoop | None = None
@@ -91,6 +103,8 @@ class ServerSignals:
                 "running": self.is_scraping,
                 "progress": self.current_progress,
                 "status_text": self.current_status_text,
+                "current_file_path": self.current_file_path,
+                "result_text": self.current_result_text,
                 "queue": list(self.recent_queue),
                 "logs": list(self.recent_logs),
                 "failed_lines": list(self.recent_failed_lines),
@@ -117,7 +131,10 @@ class ServerSignals:
             print(f"Failed to broadcast message: {e}")
 
     def _record_log_event(self, signal_name: str, data: Any) -> None:
-        if signal_name not in ("log_text", "detail_log", "scrape_info", "file_path", "label_result", "net_info"):
+        # 仅保留真正面向阅读的日志通道，过滤纯状态栏更新与无意义分割线，避免顶爆缓冲
+        if signal_name not in ("log_text", "detail_log", "net_info"):
+            return
+        if _is_noise_log(data):
             return
         with self.state_lock:
             self.recent_logs.append(
@@ -162,12 +179,18 @@ class ServerSignals:
         self._broadcast_message("scrape_state", {"running": False})
 
     def _emit_file_path(self, text: str):
+        with self.state_lock:
+            self.current_file_path = (text or "").strip()
         self._broadcast_message("file_path", text)
 
     def _emit_label_result(self, text: str):
+        with self.state_lock:
+            self.current_result_text = (text or "").strip()
         self._broadcast_message("label_result", text)
 
     def _emit_log_text(self, text: str):
+        if _is_noise_log(text):
+            return
         self._broadcast_message("log_text", text)
 
     def _emit_scrape_info(self, before_info: str):

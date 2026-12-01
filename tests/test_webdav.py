@@ -857,3 +857,80 @@ def test_scrape_dirs_api_and_spa_fallback(tmp_path: Path):
         finally:
             manager.config = backup
             manager.save()
+
+
+@pytest.mark.asyncio
+async def test_webdav_prefilter_deletes_small_ad_videos_without_failing(tmp_path: Path):
+    """验证扫描期预过滤小于 file_size 的广告小视频：默认直接删除，不计入失败任务、不污染失败目录。"""
+    nas_root = tmp_path / "nas_small_filter"
+    inbox = nas_root / "Inbox"
+    (inbox / "pack").mkdir(parents=True)
+    (nas_root / "OutSucc").mkdir()
+    (nas_root / "OutFail").mkdir()
+
+    # 1 个极小广告视频（约 4 KB）+ 1 个超过阈值（设阈值 0.01 MB ≈ 10 KB）的正常视频（32 KB）
+    ad_video = inbox / "pack" / "台湾uu美少女直播.mp4"
+    real_video = inbox / "pack" / "REAL-001.mp4"
+    ad_video.write_bytes(b"AD" * 2048)
+    real_video.write_bytes(b"REAL" * 8192)
+
+    ok_res = CrawlersResult.empty()
+    ok_res.number = "REAL-001"
+    ok_res.title = "正常影片"
+    ok_res.actors = ["演员乙"]
+    ok_res.all_actors = ["演员乙"]
+    ok_res.year = "2025"
+    ok_res.release = "2025-07-01"
+    ok_res.mosaic = "有码"
+
+    class DummyProvider:
+        async def close(self):
+            return None
+
+    from mdcx.storage import remote_scraper as rs_mod
+
+    test_reg = WebDavRegistry(store_path=tmp_path / "small_profiles.json")
+    backup = manager.config.model_copy(deep=True)
+    with LocalWebDavServer(nas_root) as srv:
+        test_reg.create_profile(
+            profile_id="small-nas",
+            name="小文件过滤测试",
+            url=srv.base_url,
+            username="nasuser",
+            password="naspass",
+        )
+        try:
+            manager.config.media_paths = ["webdav://small-nas/Inbox"]
+            manager.config.media_path = "webdav://small-nas/Inbox"
+            manager.config.success_output_folder = "webdav://small-nas/OutSucc"
+            manager.config.failed_output_folder = "webdav://small-nas/OutFail"
+            manager.config.drain_source_dir = True
+            manager.config.drain_leftover_action = DrainLeftoverAction.MOVE_TO_FAILED
+            manager.config.main_mode = 1
+            manager.config.download_files = [DownloadableFile.NFO]
+            # 启用小文件过滤（不含 NO_SKIP_SMALL_FILE），阈值 0.01 MB（约 10 KB）
+            manager.config.no_escape = [NoEscape.RECORD_SUCCESS_FILE]
+            manager.config.file_size = 0.01
+            manager.config.hd_get = "path"
+            manager.config.folder_name = "actor/number"
+            manager.config.naming_file = "number"
+            Flags.success_list.clear()
+
+            with (
+                patch.object(rs_mod, "webdav_registry", test_reg),
+                patch.object(rs_mod.FileScraper, "run", new=AsyncMock(return_value=ok_res)),
+                patch.object(rs_mod, "translate_title_outline", new=AsyncMock(return_value=None)),
+                patch.object(rs_mod, "translate_actor", new=AsyncMock(return_value=None)),
+            ):
+                await Scraper(DummyProvider()).run(FileMode.Default, None)  # type: ignore[arg-type]
+
+            # 广告小视频被预过滤并直接删除，不计入总任务与失败，不进入失败目录
+            assert Flags.total_count == 1
+            assert Flags.succ_count == 1
+            assert Flags.fail_count == 0
+            assert Flags.failed_list == []
+            assert list(inbox.iterdir()) == []
+            assert list((nas_root / "OutFail").iterdir()) == []
+            assert len(list((nas_root / "OutSucc").rglob("*.mp4"))) == 1
+        finally:
+            manager.config = backup

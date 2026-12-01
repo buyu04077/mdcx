@@ -1,4 +1,4 @@
-import { Box, Button, IconButton, InputAdornment, Paper, TextField, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Chip, IconButton, InputAdornment, Paper, TextField, Tooltip, Typography } from "@mui/material";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon, CopyIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
@@ -6,38 +6,168 @@ import { WebSocketStatus } from "@/components/WebSocketStatus";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
-import { useLogStore } from "@/store/logStore";
+import type { WebSocketMessage } from "@/hooks/useWebSocket";
+import { type LogEntry, useLogStore } from "@/store/logStore";
+import { useScrapeStore } from "@/store/scrapeStore";
 
 export const Route = createFileRoute("/logs")({
   component: LogsComponent,
 });
 
-type LogFilter = "all" | "detail_log" | "log_text" | "failed" | "net_info";
+type LogLevel = "success" | "error" | "warn" | "info";
+type LogModule = "刮削" | "Emby" | "WebDAV" | "清理" | "网络" | "详情";
+type LogFilter = "all" | "success" | "error" | "warn" | "emby" | "network";
+
+interface ParsedLogRow {
+  id: string;
+  timestamp: string;
+  rawName: string;
+  level: LogLevel;
+  module: LogModule;
+  headline: string;
+  details: string[];
+  rawText: string;
+}
+
+const DECORATIVE_LINE_RE = /^[\s=\-_*👇👆]+$/u;
+
+function stringifyBody(data: string | object | null | undefined): string {
+  if (data == null) return "";
+  if (typeof data === "string") return data;
+  try {
+    return JSON.stringify(data);
+  } catch {
+    return String(data);
+  }
+}
+
+function detectModule(name: string, text: string): LogModule {
+  if (name === "net_info") return "网络";
+  if (name === "detail_log") return "详情";
+  if (/emby|jellyfin|gfriends|graphis|头像|演员/i.test(text)) return "Emby";
+  if (/清空源目录|杂文件|预过滤|垃圾文件|clean remote/i.test(text)) return "清理";
+  if (/cookie|theporndb|代理|网络检测/i.test(text)) return "网络";
+  if (/webdav|远程|nas/i.test(text)) return "WebDAV";
+  return "刮削";
+}
+
+function detectLevel(name: string, headline: string, fullText: string): LogLevel {
+  const probe = `${headline}\n${fullText.slice(0, 400)}`;
+  if (
+    name.includes("fail") ||
+    name.includes("err") ||
+    /🔴|❌|\[Failed\]|刮削失败|上传失败|连接失败|校验失败|Traceback|Exception/i.test(probe)
+  ) {
+    return "error";
+  }
+  if (/⚠️|⏭|⏸|未找到头像|跳过|预过滤|回退|失败原因|注意/.test(headline)) {
+    return "warn";
+  }
+  if (/✅|🎉|🍀|刮削成功|更新成功|连接成功|全部完成|已完成/.test(headline)) {
+    return "success";
+  }
+  return "info";
+}
+
+function parseLogMessage(log: WebSocketMessage<LogEntry>): ParsedLogRow | null {
+  const rawName = log.data?.name || "log_text";
+  const rawText = stringifyBody(log.data?.data);
+  const lines = rawText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => {
+      const trimmed = l.trim();
+      return trimmed.length > 0 && !DECORATIVE_LINE_RE.test(trimmed);
+    });
+
+  if (lines.length === 0) return null;
+
+  const headline = lines[0].trim();
+  const details = lines.slice(1);
+  const fullClean = lines.join("\n");
+
+  return {
+    id: log.message_id,
+    timestamp: log.timestamp,
+    rawName,
+    level: detectLevel(rawName, headline, fullClean),
+    module: detectModule(rawName, fullClean),
+    headline,
+    details,
+    rawText: fullClean,
+  };
+}
+
+function formatTimestamp(timestamp: string): string {
+  try {
+    const date = new Date(timestamp);
+    return date.toLocaleTimeString("zh-CN", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return timestamp;
+  }
+}
 
 function LogsComponent() {
-  const { logs, clearLogs } = useLogStore();
+  const { logs, liveFilePath, liveResultText, clearLogs } = useLogStore();
+  const isRunning = useScrapeStore((s) => s.isRunning);
+  const progress = useScrapeStore((s) => s.progress);
+  const statusText = useScrapeStore((s) => s.statusText);
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const { showSuccess } = useToast();
 
   const [autoScroll, setAutoScroll] = useState(true);
   const [filter, setFilter] = useState<LogFilter>("all");
+  const [hideSkip, setHideSkip] = useState(false);
+  const [expandAll, setExpandAll] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const logsContainerRef = useRef<HTMLDivElement>(null);
 
+  const parsedLogs = useMemo(() => {
+    const rows: ParsedLogRow[] = [];
+    for (const log of logs) {
+      const parsed = parseLogMessage(log);
+      if (parsed) rows.push(parsed);
+    }
+    return rows;
+  }, [logs]);
+
+  const counts = useMemo(() => {
+    let success = 0;
+    let error = 0;
+    let warn = 0;
+    let emby = 0;
+    let network = 0;
+    for (const r of parsedLogs) {
+      if (r.level === "success") success++;
+      else if (r.level === "error") error++;
+      else if (r.level === "warn") warn++;
+      if (r.module === "Emby") emby++;
+      if (r.module === "网络") network++;
+    }
+    return { all: parsedLogs.length, success, error, warn, emby, network };
+  }, [parsedLogs]);
+
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return logs.filter((log) => {
-      const name = log.data?.name || "";
-      if (filter === "detail_log" && name !== "detail_log") return false;
-      if (filter === "log_text" && name !== "log_text" && name !== "scrape_info") return false;
-      if (filter === "failed" && !name.includes("failed")) return false;
-      if (filter === "net_info" && name !== "net_info") return false;
+    return parsedLogs.filter((row) => {
+      if (hideSkip && row.level === "warn") return false;
+      if (filter === "success" && row.level !== "success") return false;
+      if (filter === "error" && row.level !== "error") return false;
+      if (filter === "warn" && row.level !== "warn") return false;
+      if (filter === "emby" && row.module !== "Emby") return false;
+      if (filter === "network" && row.module !== "网络") return false;
       if (!q) return true;
-      const text = typeof log.data?.data === "string" ? log.data.data : JSON.stringify(log.data?.data ?? "");
-      return name.toLowerCase().includes(q) || text.toLowerCase().includes(q);
+      return row.module.toLowerCase().includes(q) || row.rawText.toLowerCase().includes(q);
     });
-  }, [logs, filter, query]);
+  }, [parsedLogs, filter, hideSkip, query]);
 
   useEffect(() => {
     if (autoScroll && logsContainerRef.current && filteredLogs.length > 0) {
@@ -45,41 +175,56 @@ function LogsComponent() {
     }
   }, [filteredLogs.length, autoScroll]);
 
-  const formatTimestamp = (timestamp: string): string => {
-    try {
-      const date = new Date(timestamp);
-      return date.toLocaleTimeString("zh-CN", {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-    } catch {
-      return timestamp;
-    }
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
-  const formatBody = (data: string | object | null | undefined): string => {
-    if (data == null) return "";
-    if (typeof data === "string") return data;
-    try {
-      return JSON.stringify(data);
-    } catch {
-      return String(data);
-    }
-  };
-
-  const getTagColor = (name = "") => {
-    if (name.includes("fail") || name.includes("err")) return tokens.err;
-    if (name.includes("net") || name.includes("warn")) return tokens.warn;
-    if (name.includes("succ") || name.includes("show_list")) return tokens.ok;
+  const getLevelColor = (level: LogLevel) => {
+    if (level === "error") return tokens.err;
+    if (level === "success") return tokens.ok;
+    if (level === "warn") return tokens.warn;
     return tokens.textSecondary;
   };
 
+  const getLevelRowBg = (level: LogLevel) => {
+    if (level === "error") {
+      return resolvedMode === "dark" ? "rgba(244, 63, 94, 0.06)" : "rgba(225, 29, 72, 0.045)";
+    }
+    return "transparent";
+  };
+
+  const getModuleBadgeColors = (mod: LogModule) => {
+    if (mod === "Emby") {
+      return {
+        color: resolvedMode === "dark" ? "#60a5fa" : "#2563eb",
+        borderColor: resolvedMode === "dark" ? "rgba(96,165,250,0.3)" : "rgba(37,99,235,0.28)",
+      };
+    }
+    if (mod === "清理") {
+      return {
+        color: tokens.warn,
+        borderColor: resolvedMode === "dark" ? "rgba(245,158,11,0.3)" : "rgba(217,119,6,0.28)",
+      };
+    }
+    if (mod === "WebDAV") {
+      return {
+        color: tokens.ok,
+        borderColor: resolvedMode === "dark" ? "rgba(16,185,129,0.3)" : "rgba(5,150,105,0.28)",
+      };
+    }
+    return {
+      color: tokens.textSecondary,
+      borderColor: tokens.border,
+    };
+  };
+
   const handleCopyAll = async () => {
-    const text = filteredLogs
-      .map((l) => `[${formatTimestamp(l.timestamp)}] [${l.data?.name ?? "LOG"}] ${formatBody(l.data?.data)}`)
-      .join("\n");
+    const text = filteredLogs.map((l) => `[${formatTimestamp(l.timestamp)}] [${l.module}] ${l.rawText}`).join("\n");
     try {
       await navigator.clipboard.writeText(text);
       showSuccess(`已复制 ${filteredLogs.length} 条日志`);
@@ -87,6 +232,9 @@ function LogsComponent() {
       showSuccess("复制失败，请手动选中复制");
     }
   };
+
+  const showLiveBar = Boolean(isRunning || liveFilePath || liveResultText || (statusText && statusText !== "就绪"));
+  const singleLineFile = liveFilePath.replace(/\s*\n\s*/g, " · ").trim();
 
   return (
     <Paper
@@ -102,51 +250,53 @@ function LogsComponent() {
       <Box
         sx={{
           px: 2.25,
-          py: 1.5,
+          py: 1.35,
           borderBottom: `1px solid ${tokens.border}`,
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 1.5,
+          gap: 1.25,
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
           <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-            实时日志终端
+            实时日志
           </Typography>
           <Typography
             variant="caption"
             className="mono tabular-nums"
             sx={{
-              px: 1,
-              py: 0.2,
+              px: 0.9,
+              py: 0.15,
               borderRadius: 1,
               bgcolor: tokens.surfaceSubtle,
               border: `1px solid ${tokens.border}`,
               color: "text.secondary",
             }}
           >
-            {filteredLogs.length} / {logs.length}
+            {filteredLogs.length} / {parsedLogs.length}
           </Typography>
 
           <Box
             sx={{
               display: "inline-flex",
-              p: 0.35,
+              p: 0.3,
               borderRadius: 1.5,
               bgcolor: tokens.surfaceSubtle,
               border: `1px solid ${tokens.border}`,
               gap: 0.25,
+              flexWrap: "wrap",
             }}
           >
             {(
               [
-                { id: "all", label: "全部" },
-                { id: "detail_log", label: "详情" },
-                { id: "log_text", label: "主日志" },
-                { id: "failed", label: "失败" },
-                { id: "net_info", label: "网络" },
+                { id: "all", label: "全部", count: counts.all, dot: "" },
+                { id: "success", label: "成功", count: counts.success, dot: tokens.ok },
+                { id: "error", label: "错误", count: counts.error, dot: tokens.err },
+                { id: "warn", label: "跳过/提示", count: counts.warn, dot: tokens.warn },
+                { id: "emby", label: "Emby", count: counts.emby, dot: "" },
+                { id: "network", label: "网络", count: counts.network, dot: "" },
               ] as const
             ).map((tab) => {
               const active = filter === tab.id;
@@ -156,29 +306,43 @@ function LogsComponent() {
                   size="small"
                   onClick={() => setFilter(tab.id)}
                   sx={{
-                    px: 1,
+                    px: 0.95,
                     py: 0.2,
                     minWidth: "auto",
                     borderRadius: 1,
                     fontSize: "0.72rem",
                     bgcolor: active ? tokens.active : "transparent",
                     color: active ? "text.primary" : "text.disabled",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 0.5,
                   }}
                 >
-                  {tab.label}
+                  {tab.dot && (
+                    <Box
+                      component="span"
+                      sx={{ width: 6, height: 6, borderRadius: "50%", bgcolor: tab.dot, flexShrink: 0 }}
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                  {tab.count > 0 && (
+                    <Box component="span" className="mono tabular-nums" sx={{ opacity: 0.7, fontSize: "0.68rem" }}>
+                      {tab.count}
+                    </Box>
+                  )}
                 </Button>
               );
             })}
           </Box>
         </Box>
 
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.85, flexWrap: "wrap" }}>
           <TextField
             size="small"
-            placeholder="过滤关键词..."
+            placeholder="搜索番号 / 演员 / 错误..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            sx={{ width: 170 }}
+            sx={{ width: 175 }}
             slotProps={{
               input: {
                 startAdornment: (
@@ -190,7 +354,28 @@ function LogsComponent() {
             }}
           />
 
-          <WebSocketStatus />
+          <Button
+            size="small"
+            variant={hideSkip ? "contained" : "outlined"}
+            onClick={() => setHideSkip((v) => !v)}
+            sx={{ px: 1, py: 0.25, minHeight: 28, fontSize: "0.72rem" }}
+          >
+            {hideSkip ? "已隐藏跳过" : "隐藏跳过"}
+          </Button>
+
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => {
+              setExpandAll((v) => !v);
+              setExpandedIds(new Set());
+            }}
+            sx={{ px: 1, py: 0.25, minHeight: 28, fontSize: "0.72rem" }}
+          >
+            {expandAll ? "紧凑单行" : "展开全部"}
+          </Button>
+
+          <WebSocketStatus compact />
 
           <Tooltip title={autoScroll ? "已开启自动滚动到底部" : "已暂停自动滚动"}>
             <IconButton
@@ -205,34 +390,98 @@ function LogsComponent() {
             </IconButton>
           </Tooltip>
 
-          <Tooltip title="复制当前日志">
+          <Tooltip title="复制当前筛选日志">
             <IconButton size="small" onClick={handleCopyAll} disabled={filteredLogs.length === 0}>
               <CopyIcon sx={{ fontSize: 15 }} />
             </IconButton>
           </Tooltip>
 
           <Tooltip title="清空日志">
-            <IconButton size="small" onClick={clearLogs} disabled={logs.length === 0}>
+            <IconButton
+              size="small"
+              onClick={() => {
+                clearLogs();
+                setExpandedIds(new Set());
+              }}
+              disabled={logs.length === 0}
+            >
               <TrashIcon sx={{ fontSize: 15 }} />
             </IconButton>
           </Tooltip>
         </Box>
       </Box>
 
-      {/* Monospace Log Stream */}
+      {/* Compact Live Status Bar (replaces noisy FILE_PATH / LABEL_RESULT log spam) */}
+      {showLiveBar && (
+        <Box
+          sx={{
+            px: 2.25,
+            py: 0.85,
+            borderBottom: `1px solid ${tokens.border}`,
+            bgcolor: tokens.surfaceSubtle,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 2,
+            flexWrap: "wrap",
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexShrink: 0 }}>
+            <Box
+              component="span"
+              className={isRunning ? "obsidian-pulse" : undefined}
+              sx={{
+                width: 7,
+                height: 7,
+                borderRadius: "50%",
+                bgcolor: isRunning ? tokens.warn : tokens.ok,
+                flexShrink: 0,
+              }}
+            />
+            <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+              {statusText || (isRunning ? "任务运行中" : "就绪")}
+            </Typography>
+            {liveResultText && (
+              <Typography variant="caption" className="mono tabular-nums" color="text.secondary">
+                {liveResultText}
+              </Typography>
+            )}
+            {isRunning && progress > 0 && (
+              <Typography variant="caption" className="mono tabular-nums" sx={{ color: tokens.ok, fontWeight: 600 }}>
+                {progress}%
+              </Typography>
+            )}
+          </Box>
+          {singleLineFile && (
+            <Tooltip title={liveFilePath}>
+              <Typography
+                variant="caption"
+                className="mono"
+                color="text.disabled"
+                noWrap
+                sx={{ maxWidth: { xs: "100%", md: "55%" }, fontSize: "0.72rem" }}
+              >
+                {singleLineFile}
+              </Typography>
+            </Tooltip>
+          )}
+        </Box>
+      )}
+
+      {/* Structured Scannable Log Stream */}
       <Box
         ref={logsContainerRef}
         className="mono"
         sx={{
           flex: 1,
           overflowY: "auto",
-          p: 1.5,
+          p: 1.25,
           bgcolor: tokens.consoleBg,
           fontSize: "0.78rem",
-          lineHeight: 1.55,
+          lineHeight: 1.5,
           display: "flex",
           flexDirection: "column",
-          gap: 0.5,
+          gap: 0.4,
         }}
       >
         {filteredLogs.length === 0 ? (
@@ -248,56 +497,113 @@ function LogsComponent() {
             }}
           >
             <Typography variant="body2" color="text.disabled">
-              {logs.length === 0 ? "等待 WebSocket 日志流..." : "没有符合筛选条件的日志"}
+              {parsedLogs.length === 0 ? "等待实时日志流..." : "当前筛选条件下暂无日志"}
             </Typography>
           </Box>
         ) : (
-          filteredLogs.map((log) => (
-            <Box
-              key={log.message_id}
-              sx={{
-                display: "flex",
-                alignItems: "flex-start",
-                gap: 1.5,
-                px: 1.25,
-                py: 0.65,
-                borderRadius: 1,
-                "&:hover": { bgcolor: tokens.hover },
-              }}
-            >
-              <Box component="span" className="tabular-nums" sx={{ color: tokens.textMuted, flexShrink: 0, width: 62 }}>
-                {formatTimestamp(log.timestamp)}
-              </Box>
+          filteredLogs.map((row) => {
+            const hasDetails = row.details.length > 0;
+            const isExpanded = expandAll || expandedIds.has(row.id);
+            const levelColor = getLevelColor(row.level);
+            const modColors = getModuleBadgeColors(row.module);
+
+            return (
               <Box
-                component="span"
+                key={row.id}
+                onClick={hasDetails ? () => toggleExpand(row.id) : undefined}
                 sx={{
-                  color: getTagColor(log.data?.name),
-                  fontWeight: 600,
-                  textTransform: "uppercase",
-                  fontSize: "0.7rem",
-                  flexShrink: 0,
-                  width: 112,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  pt: "1px",
+                  px: 1.25,
+                  py: 0.65,
+                  borderRadius: 1,
+                  bgcolor: getLevelRowBg(row.level),
+                  borderLeft: `3px solid ${row.level === "info" ? "transparent" : levelColor}`,
+                  cursor: hasDetails ? "pointer" : "default",
+                  "&:hover": { bgcolor: tokens.hover },
                 }}
               >
-                {log.data?.name || "SIGNAL"}
+                {/* Compact Primary Line */}
+                <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.15 }}>
+                  <Box
+                    component="span"
+                    className="tabular-nums"
+                    sx={{ color: tokens.textMuted, flexShrink: 0, width: 58, fontSize: "0.73rem", pt: "1px" }}
+                  >
+                    {formatTimestamp(row.timestamp)}
+                  </Box>
+
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={row.module}
+                    sx={{
+                      height: 19,
+                      fontSize: "0.66rem",
+                      fontWeight: 600,
+                      flexShrink: 0,
+                      width: 56,
+                      borderColor: modColors.borderColor,
+                      color: modColors.color,
+                      bgcolor: "transparent",
+                      "& .MuiChip-label": { px: 0.6 },
+                    }}
+                  />
+
+                  <Box
+                    component="span"
+                    sx={{
+                      color: row.level === "error" ? tokens.err : row.level === "warn" ? tokens.warn : tokens.text,
+                      fontWeight: row.level === "error" || row.level === "success" ? 500 : 400,
+                      wordBreak: "break-word",
+                      flex: 1,
+                    }}
+                  >
+                    {row.headline}
+                  </Box>
+
+                  {hasDetails && (
+                    <Box
+                      component="span"
+                      sx={{
+                        flexShrink: 0,
+                        px: 0.75,
+                        py: 0.1,
+                        borderRadius: 1,
+                        fontSize: "0.67rem",
+                        color: tokens.textSecondary,
+                        bgcolor: tokens.surfaceSubtle,
+                        border: `1px solid ${tokens.border}`,
+                        userSelect: "none",
+                      }}
+                    >
+                      {isExpanded ? "收起" : `+${row.details.length} 行`}
+                    </Box>
+                  )}
+                </Box>
+
+                {/* Collapsible Multi-line Details */}
+                {hasDetails && isExpanded && (
+                  <Box
+                    sx={{
+                      mt: 0.75,
+                      ml: { xs: 0, sm: "130px" },
+                      px: 1.25,
+                      py: 0.85,
+                      borderRadius: 1,
+                      bgcolor: tokens.surface,
+                      border: `1px solid ${tokens.border}`,
+                      color: tokens.textSecondary,
+                      fontSize: "0.73rem",
+                      lineHeight: 1.55,
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    }}
+                  >
+                    {row.details.join("\n")}
+                  </Box>
+                )}
               </Box>
-              <Box
-                component="span"
-                sx={{
-                  color: tokens.text,
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                  flex: 1,
-                }}
-              >
-                {formatBody(log.data?.data)}
-              </Box>
-            </Box>
-          ))
+            );
+          })
         )}
       </Box>
     </Paper>

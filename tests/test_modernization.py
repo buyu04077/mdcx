@@ -18,6 +18,9 @@ def test_server_signals_snapshot_replay():
     sig.change_buttons_status.emit()
     sig.show_scrape_info("🌐 正在执行 WebDAV 远程刮削...")
     sig.exec_set_processbar.emit(45)
+    sig.set_label_file_path.emit("正在远程刮削：1/2\n webdav://nas/ABC-123.mp4")
+    sig.label_result.emit("刮削中：1 成功：0 失败：0")
+    sig.show_log_text("=" * 80)  # 纯分割线噪音应被自动过滤
     sig.show_log_text("hello replay log 1")
 
     sd = ShowData.empty()
@@ -30,8 +33,15 @@ def test_server_signals_snapshot_replay():
     assert snap["running"] is True
     assert snap["progress"] == 45
     assert "正在执行" in snap["status_text"]
+    assert "ABC-123.mp4" in snap["current_file_path"]
+    assert "成功：0" in snap["result_text"]
     assert len(snap["queue"]) == 1
     assert snap["queue"][0]["real_number"] == "ABC-123"
+    # 状态栏信号和纯分割线不应污染 recent_logs
+    log_names = [entry["data"]["name"] for entry in snap["logs"]]
+    assert "file_path" not in log_names
+    assert "label_result" not in log_names
+    assert not any("=" * 40 in str(entry["data"]["data"]) for entry in snap["logs"])
     assert any("hello replay log 1" in str(entry["data"]["data"]) for entry in snap["logs"])
 
     sig.reset_buttons_status.emit()

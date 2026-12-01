@@ -47,6 +47,10 @@ export const Route = createRootRoute({
               if (snap.logs?.length) {
                 useLogStore.getState().hydrateLogs(snap.logs as unknown as WebSocketMessage<LogEntry>[]);
               }
+              useLogStore.getState().setLiveStatus({
+                liveFilePath: snap.current_file_path ?? "",
+                liveResultText: snap.result_text ?? "",
+              });
             } catch {
               // 快照回放失败不阻塞页面主流程
             }

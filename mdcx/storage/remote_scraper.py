@@ -592,9 +592,16 @@ class WebDavScraper:
         media_exts = {ext.lower() for ext in manager.config.media_type}
         not_skip_success = NoEscape.SKIP_SUCCESS_FILE not in manager.config.no_escape
         success_str_set = {str(p) for p in Flags.success_list}
+        skip_small_enabled = (
+            NoEscape.NO_SKIP_SMALL_FILE not in manager.config.no_escape and float(manager.config.file_size) > 0
+        )
+        min_size_bytes = int(float(manager.config.file_size) * 1024 * 1024) if skip_small_enabled else 0
 
         total: list[WebDavUri] = []
         skipped_success = 0
+        skipped_small = 0
+        deleted_small = 0
+        cleaned_junk = 0
         skip_subtrees: list[PurePosixPath] = []
 
         async for current, dirs, files in client.walk(movie_path, ignore_dirs=ignore_dirs):
@@ -617,12 +624,23 @@ class WebDavScraper:
                 if CleanAction.AUTO_CLEAN in manager.config.clean_enable and _need_clean_remote(entry):
                     try:
                         await client.delete(entry.path)
-                        signal.show_log_text(f" 🗑 Clean remote: {entry.path}")
+                        cleaned_junk += 1
                     except Exception as e:
-                        signal.show_log_text(f" 🗑 Clean remote error ({entry.path}): {e}")
+                        signal.show_log_text(f" ⚠️ 清理远端垃圾文件失败 ({entry.name}): {e}")
                     continue
 
                 if ext.lower() in media_exts:
+                    # 扫描阶段直接预过滤小于阈值的广告/样片视频（WebDAV PROPFIND 自带文件大小，零额外流量）
+                    if min_size_bytes > 0 and entry.size is not None and entry.size < min_size_bytes:
+                        skipped_small += 1
+                        if drain_enabled:
+                            try:
+                                await client.delete(entry.path)
+                                deleted_small += 1
+                            except Exception as e:
+                                signal.show_log_text(f" ⚠️ 删除小文件广告视频失败 ({entry.name}): {e}")
+                        continue
+
                     uri = format_webdav_uri(profile_id, entry.path)
                     self._entry_sizes[uri] = entry.size
                     self._source_root_by_file[uri] = source_root_uri
@@ -633,8 +651,19 @@ class WebDavScraper:
                         skipped_success += 1
 
         total.sort()
+        summary_parts = [f"待刮削 {len(total)} 部"]
+        if skipped_success:
+            summary_parts.append(f"跳过历史成功 {skipped_success} 部")
+        if skipped_small:
+            min_mb = manager.config.file_size
+            if deleted_small:
+                summary_parts.append(f"预过滤并直接删除 <{min_mb}MB 广告/样片 {deleted_small} 个")
+            else:
+                summary_parts.append(f"预过滤跳过 <{min_mb}MB 广告/样片 {skipped_small} 个")
+        if cleaned_junk:
+            summary_parts.append(f"清理垃圾文件 {cleaned_junk} 个")
         signal.show_log_text(
-            f" 🎉 WebDAV scan done ({source_root_uri}): Found ({len(total)}), skipped ({skipped_success}) ({get_used_time(start_time)}s)"
+            f" 🔎 WebDAV 扫描完成 ({source_root_uri})：{' · '.join(summary_parts)}（{get_used_time(start_time)}s）"
         )
         return total
 
@@ -756,7 +785,6 @@ class WebDavScraper:
             if signal.stop:
                 return
 
-        signal.show_log_text("=" * 80)
         if file_mode == FileMode.Default and not signal.stop:
             multi_source = len(source_settings) > 1
             for setting in source_settings:
@@ -769,24 +797,19 @@ class WebDavScraper:
         end_time = time.time()
         used_time = str(round(end_time - Flags.start_time, 2))
         average_time = str(round((end_time - Flags.start_time) / task_count, 2)) if task_count else used_time
-        signal.exec_set_processbar.emit(0)
-        signal.set_label_file_path.emit(f"🎉 WebDAV 远程刮削全部完成！共 {task_count} 个文件，用时 {used_time} 秒")
+        signal.exec_set_processbar.emit(100 if task_count else 0)
+        signal.set_label_file_path.emit(f"🎉 WebDAV 远程刮削全部完成！共 {task_count} 部，用时 {used_time}s")
         signal.show_traceback_log(
             f"🎉 WebDAV All finished!!! Total {task_count}, Success {Flags.succ_count}, Failed {Flags.fail_count}"
         )
         signal.show_log_text(
-            f" 🎉🎉🎉 WebDAV All finished!!! Total {task_count}, Success {Flags.succ_count}, Failed {Flags.fail_count}"
+            f" 🎉 WebDAV 远程刮削完成：共 {task_count} 部 · 成功 {Flags.succ_count} · 失败 {Flags.fail_count} · 用时 {used_time}s（平均 {average_time}s/部）"
         )
-        signal.show_log_text("=" * 80)
         if Flags.failed_list:
-            signal.show_log_text("    *** Failed results ***")
+            failed_lines = [f" 🔴 本轮失败清单（共 {len(Flags.failed_list)} 项）："]
             for idx, (fail_path, fail_reason) in enumerate(Flags.failed_list, 1):
-                signal.show_log_text(f" 🔴 {idx} {fail_path}\n    {fail_reason}")
-                signal.show_log_text("=" * 80)
-        signal.show_log_text(" ⏱ Used time".ljust(15) + f": {used_time}S")
-        signal.show_log_text(" 📺 Movies num".ljust(15) + f": {task_count}")
-        signal.show_log_text(" 🍕 Per time".ljust(15) + f": {average_time}S")
-        signal.show_log_text("=" * 80)
+                failed_lines.append(f"  {idx}. {fail_path} — {fail_reason}")
+            signal.show_log_text("\n".join(failed_lines))
         signal.show_scrape_info(f"🎉 远程刮削完成 {task_count}/{task_count}")
 
         if EmbyAction.ACTOR_PHOTO_AUTO in manager.config.emby_on and manager.config.api_key.strip():
@@ -795,7 +818,7 @@ class WebDavScraper:
                 if ok:
                     signal.show_log_text(f" 🔄 {refresh_msg}，等待 5 秒待新入库演员就绪后自动补全头像...")
                     await asyncio.sleep(5)
-            await update_emby_actor_photo()
+            await update_emby_actor_photo(emit_button_status=False)
         if manager.config.actor_photo_kodi_auto:
             await creat_kodi_actors(True)
 
@@ -871,16 +894,12 @@ class WebDavScraper:
         thread_time = manager.config.thread_time
         if count == 1 or thread_time == 0 or manager.config.main_mode == 4:
             Flags.next_start_time = time.time()
-            signal.show_log_text(f" 🌐 {get_current_time()} 开始远程刮削：{Flags.scrape_starting}/{count_all} {show_name}")
             thread_time = 0
         else:
             Flags.next_start_time += thread_time
 
         remain_time = int(Flags.next_start_time - time.time())
         if remain_time > 0:
-            signal.show_log_text(
-                f" ⏱ {get_current_time()}（{remain_time}）秒后开始远程刮削：{count}/{count_all} {show_name}"
-            )
             for _ in range(remain_time):
                 self._check_stop(show_name)
                 await asyncio.sleep(1)
@@ -973,11 +992,16 @@ class WebDavScraper:
         try:
             Flags.scrape_done += 1
             done_n = Flags.scrape_done
-            pct = f"{done_n / count_all * 100:.2f}%"
+            pct = f"{done_n / count_all * 100:.1f}%"
             used = get_used_time(start_time)
-            header = f"\n\n\n{'👇' * 50}\n{done_n}/{count_all} ({pct}) round({Flags.count_claw}) {remote_uri.name}    WebDAV 远程刮削"
-            footer = f"\n 🌐 {get_current_time()} {done_n}/{count_all} {remote_uri.name} 远程刮削完成！用时 {used} 秒！"
-            signal.show_log_text(header + LogBuffer.log().get() + footer)
+            detail_body = LogBuffer.log().get().strip()
+            if file_info and json_data and other:
+                number_label = json_data.number or file_info.number or remote_uri.stem
+                headline = f"✅ [{done_n}/{count_all} · {pct}] {number_label} ({remote_uri.name}) 刮削成功（{used}s）"
+            else:
+                fail_reason = (LogBuffer.error().get() or "未知错误").splitlines()[0].strip()
+                headline = f"🔴 [{done_n}/{count_all} · {pct}] {remote_uri.name} 刮削失败：{fail_reason}（{used}s）"
+            signal.show_log_text(f"{headline}\n{detail_body}" if detail_body else headline)
             remain_n = Flags.scrape_started - done_n
             signal.label_result.emit(f" 刮削中：{remain_n} 成功：{Flags.succ_count} 失败：{Flags.fail_count}")
             signal.show_scrape_info(f"🌐 已刮削 {done_n}/{count_all}")

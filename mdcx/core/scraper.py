@@ -194,7 +194,6 @@ class Scraper:
             if signal.stop:
                 return
 
-        signal.show_log_text("================================================================================")
         if file_mode == FileMode.Default and not signal.stop:
             for src_dir in local_source_dirs:
                 await _clean_empty_fodlers(src_dir, file_mode)
@@ -203,31 +202,20 @@ class Scraper:
         end_time = time.time()
         used_time = str(round((end_time - Flags.start_time), 2))
         average_time = str(round((end_time - Flags.start_time) / task_count, 2)) if task_count else used_time
-        signal.exec_set_processbar.emit(0)
-        signal.set_label_file_path.emit(f"🎉 恭喜！全部刮削完成！共 {task_count} 个文件！用时 {used_time} 秒")
+        signal.exec_set_processbar.emit(100 if task_count else 0)
+        signal.set_label_file_path.emit(f"🎉 全部刮削完成！共 {task_count} 部，用时 {used_time}s")
         signal.show_traceback_log(
             f"🎉 All finished!!! Total {task_count} , Success {Flags.succ_count} , Failed {Flags.fail_count} "
         )
         signal.show_log_text(
-            f" 🎉🎉🎉 All finished!!! Total {task_count} , Success {Flags.succ_count} , Failed {Flags.fail_count} "
+            f" 🎉 刮削完成：共 {task_count} 部 · 成功 {Flags.succ_count} · 失败 {Flags.fail_count} · 用时 {used_time}s（平均 {average_time}s/部）"
         )
-        signal.show_log_text("================================================================================")
         if Flags.failed_list:
-            signal.show_log_text("    *** Failed results ****")
+            failed_lines = [f" 🔴 本轮失败清单（共 {len(Flags.failed_list)} 项）："]
             for i in range(len(Flags.failed_list)):
                 fail_path, fail_reson = Flags.failed_list[i]
-                signal.show_log_text(f" 🔴 {i + 1} {fail_path}\n    {fail_reson}")
-                signal.show_log_text("================================================================================")
-        signal.show_log_text(
-            " ⏰ Start time".ljust(15) + ": " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(Flags.start_time))
-        )
-        signal.show_log_text(
-            " 🏁 End time".ljust(15) + ": " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(end_time))
-        )
-        signal.show_log_text(" ⏱ Used time".ljust(15) + f": {used_time}S")
-        signal.show_log_text(" 📺 Movies num".ljust(15) + f": {task_count}")
-        signal.show_log_text(" 🍕 Per time".ljust(15) + f": {average_time}S")
-        signal.show_log_text("================================================================================")
+                failed_lines.append(f"  {i + 1}. {fail_path} — {fail_reson}")
+            signal.show_log_text("\n".join(failed_lines))
         signal.show_scrape_info(f"🎉 刮削完成 {task_count}/{task_count}")
 
         # auto run after scrape
@@ -237,7 +225,7 @@ class Scraper:
                 if ok:
                     signal.show_log_text(f" 🔄 {refresh_msg}，等待 5 秒待新入库演员就绪后自动补全头像...")
                     await asyncio.sleep(5)
-            await update_emby_actor_photo()
+            await update_emby_actor_photo(emit_button_status=False)
         if manager.config.actor_photo_kodi_auto:
             await creat_kodi_actors(True)
 
@@ -321,7 +309,6 @@ class Scraper:
         signal.label_result.emit(
             f" 刮削中：{Flags.scrape_started - Flags.succ_count - Flags.fail_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}"
         )
-        LogBuffer.log().write("\n" + "👆" * 50)
         LogBuffer.log().write("\n 🙈 [file] " + str(file_info.file_path))
         LogBuffer.log().write("\n 🚘 [number] " + number)
 
@@ -400,15 +387,17 @@ class Scraper:
             Flags.scrape_done += 1
             count = Flags.scrape_done
             progress_value = count / count_all * 100
-            progress_percentage = f"{progress_value:.2f}%"
+            progress_percentage = f"{progress_value:.1f}%"
             used_time = get_used_time(start_time)
-            scrape_info_begin = f"{count:d}/{count_all:d} ({progress_percentage}) round({Flags.count_claw}) {split_path(file_path)[1]}    新的刮削线程"
-            scrape_info_begin = "\n\n\n" + "👇" * 50 + "\n" + scrape_info_begin
-            scrape_info_after = f"\n 🕷 {get_current_time()} {count}/{count_all} {split_path(file_path)[1]} 刮削完成！用时 {used_time} 秒！"
-            signal.show_log_text(scrape_info_begin + LogBuffer.log().get() + scrape_info_after)
+            fname = split_path(file_path)[1]
+            detail_body = LogBuffer.log().get().strip()
+            if json_data and other and file_info:
+                headline = f"✅ [{count}/{count_all} · {progress_percentage}] {json_data.number or fname} 刮削成功（{used_time}s）"
+            else:
+                err_short = (LogBuffer.error().get() or "未知错误").splitlines()[0].strip()
+                headline = f"🔴 [{count}/{count_all} · {progress_percentage}] {fname} 刮削失败：{err_short}（{used_time}s）"
+            signal.show_log_text(f"{headline}\n{detail_body}" if detail_body else headline)
             remain_count = Flags.scrape_started - count
-            if Flags.scrape_started == count_all:
-                signal.show_log_text(f" 🕷 剩余正在刮削的线程：{remain_count}")
             signal.label_result.emit(f" 刮削中：{remain_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}")
             signal.show_scrape_info(f"🔎 已刮削 {count}/{count_all}")
         except Exception as e:

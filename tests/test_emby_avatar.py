@@ -245,6 +245,10 @@ async def test_test_emby_connection_and_refresh():
     assert ok_refresh is True
     assert "刷新媒体库" in msg_refresh
 
+    # 验证 /Persons 请求包含 PersonTypes=Actor 过滤导演/男优噪音
+    persons_url, _ = img_mod._extract_emby_actor_list_url("emby", "http://192.168.1.10:8096", "my-key")
+    assert "PersonTypes=Actor" in persons_url
+
 
 def test_legacy_actors_mode_mapping():
     import os
