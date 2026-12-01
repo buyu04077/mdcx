@@ -4,12 +4,17 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from mdcx.config.manager import manager
 
 from ...config import SAFE_DIRS
 from .utils import check_path_access
 
 router = APIRouter(prefix="/files", tags=["文件管理"])
+
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 
 
 class FileItem(BaseModel):
@@ -31,13 +36,27 @@ class FileListResponse(BaseModel):
     total: int = Field(..., description="路径下的文件和目录总数. 若大于 len(data) 说明 data 因文件过多被截断.")
 
 
+def get_allowed_media_dirs() -> list[Path]:
+    dirs: list[Path] = list(SAFE_DIRS)
+    for raw in (
+        manager.config.media_path,
+        manager.config.success_output_folder,
+        manager.config.failed_output_folder,
+        manager.config.softlink_path,
+    ):
+        if raw:
+            p = Path(raw)
+            if not p.is_absolute():
+                p = Path(manager.data_folder) / p
+            if p.exists():
+                dirs.append(p.resolve())
+    return dirs
+
+
 @router.get("/list", operation_id="listFiles", summary="列出文件和目录")
 async def list_files(
     path: Annotated[str, Query(description="服务器路径. 相对路径将基于 SAFE_DIRS 中的首个路径解析.")],
 ) -> FileListResponse:
-    """
-    列出指定路径下的文件和目录. 仅允许访问 `SAFE_DIRS` 目录下的内容, `SAFE_DIRS` 可通过服务器环境变量 `MDCX_SAFE_DIRS` 设置. 指向 `SAFE_DIRS` 外目录的软链接本身可见, 但无法访问其内容.
-    """
     p = Path(path)
     try:
         if p.is_absolute():
@@ -47,10 +66,8 @@ async def list_files(
     except OSError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="路径解析失败, 可能不存在或无访问权限")
 
-    # Ensure the path is within the SAFE_DIRS
     check_path_access(target_path, *SAFE_DIRS)
 
-    # 由于我们保证了 target_path 在 SAFE_DIRS 中, 而后者必然为目录, 因此 target_path 非目录时可以安全的访问 target_path.parent
     if not target_path.is_dir():
         target_path = target_path.parent
 
@@ -63,7 +80,6 @@ async def list_files(
             entry_path = Path(entry.path)
             item_type = "directory" if entry.is_dir() else "file"
             item = FileItem(name=entry.name, path=str(entry_path.as_posix()), type=item_type)
-            # Get optional file metadata
             try:
                 stat_result = entry.stat()
                 mtime = datetime.fromtimestamp(stat_result.st_mtime)
@@ -71,16 +87,30 @@ async def list_files(
                 if item_type == "file":
                     item.size = stat_result.st_size
             except (OSError, FileNotFoundError):
-                # Could not retrieve stats, skip these fields
                 pass
             items.append(item)
 
-        # Sort items: directories first, then files, both alphabetically
         items.sort(key=lambda x: (x.type != "directory", x.name.lower()))
         total = len(items)
-        return FileListResponse(items=items[:1000], total=total)  # 限制最多返回 1k 项
+        return FileListResponse(items=items[:1000], total=total)
 
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"An unexpected error occurred: {str(e)}"
         )
+
+
+@router.get("/image", operation_id="getLocalImage", summary="安全预览本地封面图片")
+async def get_local_image(path: Annotated[str, Query(description="本地图片绝对路径")]):
+    p = Path(path)
+    if p.suffix.lower() not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅允许预览图片文件.")
+    try:
+        resolved = p.resolve(strict=True)
+    except OSError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在.")
+
+    check_path_access(resolved, *get_allowed_media_dirs())
+    if not resolved.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在.")
+    return FileResponse(resolved)
