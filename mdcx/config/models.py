@@ -108,13 +108,13 @@ class Config(BaseModel):
     failed_output_folder: str = ServerPathDirectory("failed", title="整理失败目录", ref_field="media_path")
     drain_source_dir: bool = Field(
         default=True,
-        title="刮削完成后清空源目录",
-        description="启用后强制将所有视频归入成功或失败目录，并清扫残留杂文件与全部空子目录（保留入口空文件夹本身）。",
+        title="刮削完成后清理源目录（仅保留失败视频）",
+        description="启用后，成功视频移入整理成功目录，失败视频以单独文件平铺保留在原待刮削目录根部，其余杂文件与空子目录全部自动删除。",
     )
     drain_leftover_action: DrainLeftoverAction = Field(
-        default=DrainLeftoverAction.MOVE_TO_FAILED,
+        default=DrainLeftoverAction.DELETE,
         title="源目录残留杂文件处理",
-        description="启用清空源目录后，对非视频杂文件（如宣传图、文本、未匹配压缩包等）的处理方式。",
+        description="兼容旧字段，当前统一直接删除源目录非失败视频杂文件与空子目录。",
     )
     extrafanart_folder: str = ServerPathDirectory("extrafanart_copy", title="额外剧照目录")
     media_type: list[str] = Field(

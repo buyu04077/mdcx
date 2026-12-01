@@ -649,24 +649,19 @@ async def _validate_and_normalize_dir(raw: str, *, allow_nonexistent_output: boo
     return target.as_posix()
 
 
-def _validate_scrape_dir_relations(media_paths: list[str], success_folder: str, failed_folder: str) -> None:
+def _validate_scrape_dir_relations(media_paths: list[str], success_folder: str) -> None:
     def _norm_key(p: str) -> str:
         if is_webdav_uri(p):
             return str(normalize_webdav_uri(p)).rstrip("/")
         return p.replace("\\", "/").rstrip("/")
 
     succ_key = _norm_key(success_folder) if success_folder else ""
-    fail_key = _norm_key(failed_folder) if failed_folder else ""
-    if succ_key and fail_key and succ_key == fail_key:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="整理成功目录与整理失败目录不能是同一个目录。")
 
     wd_profiles = {parse_webdav_uri(p)[0] for p in media_paths if is_webdav_uri(p)}
     for mp in media_paths:
         mk = _norm_key(mp)
         if succ_key and mk == succ_key:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"待刮削目录不能与整理成功目录相同: {mp}")
-        if fail_key and mk == fail_key:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"待刮削目录不能与整理失败目录相同: {mp}")
 
     if wd_profiles:
         if len(wd_profiles) > 1:
@@ -679,11 +674,6 @@ def _validate_scrape_dir_relations(media_paths: list[str], success_folder: str, 
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="整理成功目录与待刮削目录不在同一个 WebDAV 存储源下，无法执行服务端零流量移动。",
-            )
-        if is_webdav_uri(failed_folder) and parse_webdav_uri(failed_folder)[0] != src_pid:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="整理失败目录与待刮削目录不在同一个 WebDAV 存储源下，无法执行服务端零流量移动。",
             )
 
 
@@ -726,13 +716,14 @@ async def update_scrape_dirs(body: UpdateScrapeDirsBody) -> ScrapeDirsResponse:
         else manager.config.failed_output_folder
     )
 
-    _validate_scrape_dir_relations(next_paths, next_success, next_failed)
+    _validate_scrape_dir_relations(next_paths, next_success)
 
     manager.config.media_paths = next_paths
     if next_paths:
         manager.config.media_path = next_paths[0]
     manager.config.success_output_folder = next_success
-    manager.config.failed_output_folder = next_failed
+    if body.failed_output_folder is not None:
+        manager.config.failed_output_folder = next_failed
     if body.drain_source_dir is not None:
         manager.config.drain_source_dir = body.drain_source_dir
     if body.drain_leftover_action is not None:
@@ -740,7 +731,7 @@ async def update_scrape_dirs(body: UpdateScrapeDirsBody) -> ScrapeDirsResponse:
 
     manager.save()
     server_signal.show_log_text(
-        f"📂 已更新目录配置：待刮削 {len(next_paths)} 个，成功 -> {next_success}，失败 -> {next_failed}"
+        f"📂 已更新目录配置：待刮削 {len(next_paths)} 个，成功 -> {next_success}（失败视频平铺保留在原刮削目录）"
     )
     return ScrapeDirsResponse(
         message=f"目录配置已保存（待刮削目录 {len(next_paths)} 个）",

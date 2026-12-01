@@ -10,9 +10,10 @@ from ..base.file import (
     _clean_empty_fodlers,
     check_file,
     copy_trailer_to_theme_videos,
+    drain_local_source_dir,
     get_movie_list,
+    keep_failed_file_in_source_root,
     move_bif,
-    move_file_to_failed_folder,
     move_other_file,
     move_torrent,
     newtdisk_creat_symlink,
@@ -68,6 +69,8 @@ class StopScrape(Exception): ...
 class Scraper:
     def __init__(self, crawler_provider: "CrawlerProviderProtocol"):
         self.crawler_provider = crawler_provider
+        self._preserved_local_failed: set[Path] = set()
+        self._local_source_by_file: dict[Path, Path] = {}
 
     async def run(self, file_mode: FileMode, movie_list: list[Path] | None) -> None:
         from ..storage.remote_scraper import WebDavScraper
@@ -94,6 +97,8 @@ class Scraper:
 
     async def _run(self, file_mode: FileMode, movie_list: list[Path] | None) -> None:
         Flags.reset()
+        self._preserved_local_failed.clear()
+        self._local_source_by_file.clear()
         if movie_list is None:
             movie_list = []
         Flags.scrape_start_time = time.time()  # 开始刮削时间
@@ -151,6 +156,7 @@ class Scraper:
                     for item in found_local:
                         if item not in seen_local:
                             seen_local.add(item)
+                            self._local_source_by_file[item] = src_dir
                             aggregated.append(item)
                 movie_list = aggregated
         else:
@@ -195,8 +201,13 @@ class Scraper:
                 return
 
         if file_mode == FileMode.Default and not signal.stop:
-            for src_dir in local_source_dirs:
-                await _clean_empty_fodlers(src_dir, file_mode)
+            if manager.config.drain_source_dir:
+                for src_dir in local_source_dirs:
+                    succ_dir = get_movie_path_setting(src_dir).success_folder
+                    await drain_local_source_dir(src_dir, succ_dir, self._preserved_local_failed)
+            else:
+                for src_dir in local_source_dirs:
+                    await _clean_empty_fodlers(src_dir, file_mode)
         else:
             await _clean_empty_fodlers(movie_path, file_mode)
         end_time = time.time()
@@ -371,8 +382,12 @@ class Scraper:
                         LogBuffer.log().write(
                             "\n 🔴 该问题为权限问题：请尝试以管理员身份运行，同时关闭其他正在运行的Python脚本！"
                         )
-                failed_folder = get_movie_path_setting(file_path).failed_folder
-                fail_file_path = await move_file_to_failed_folder(failed_folder, file_path, folder_old_path)
+                src_root = getattr(self, "_local_source_by_file", {}).get(file_path) or get_movie_path_setting(
+                    file_path
+                ).movie_path
+                fail_file_path = await keep_failed_file_in_source_root(src_root, file_path)
+                if hasattr(self, "_preserved_local_failed"):
+                    self._preserved_local_failed.add(fail_file_path)
                 Flags.failed_list.append((fail_file_path, LogBuffer.error().get()))
                 await self._failed_file_info_show(str(Flags.fail_count), fail_file_path, LogBuffer.error().get())
                 signal.view_failed_list_settext.emit(f"失败 {Flags.fail_count}")

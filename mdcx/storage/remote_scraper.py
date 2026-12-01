@@ -137,13 +137,8 @@ def resolve_remote_movie_paths(
         end_folder_name,
         field_label="整理成功目录",
     )
-    failed_folder = _resolve_remote_subpath(
-        manager.config.failed_output_folder,
-        profile_id,
-        movie_path,
-        end_folder_name,
-        field_label="整理失败目录",
-    )
+    # 失败视频统一平铺保留在原待刮削目录根部，不再使用独立的整理失败目录
+    failed_folder = movie_path
     ignore_dirs: list[PurePosixPath] = []
     for folder in manager.config.folders:
         if folder:
@@ -156,7 +151,7 @@ def resolve_remote_movie_paths(
 
     if file_uri is not None:
         _, file_rpath = parse_webdav_uri(file_uri)
-        if "first_folder_name" in success_folder.as_posix() or "first_folder_name" in failed_folder.as_posix():
+        if "first_folder_name" in success_folder.as_posix():
             try:
                 rel_parts = file_rpath.relative_to(movie_path).parts
                 first_folder_name = rel_parts[0] if len(rel_parts) > 1 else ""
@@ -165,14 +160,10 @@ def resolve_remote_movie_paths(
             success_folder = normalize_posix_path(
                 success_folder.as_posix().replace("first_folder_name", first_folder_name)
             )
-            failed_folder = normalize_posix_path(
-                failed_folder.as_posix().replace("first_folder_name", first_folder_name)
-            )
 
-    # 防循环：自动排除位于源目录内部的成功目录与失败目录
-    for protected in (success_folder, failed_folder):
-        if protected != movie_path and _is_same_or_descendant(protected, movie_path) and protected not in ignore_dirs:
-            ignore_dirs.append(protected)
+    # 防循环：自动排除位于源目录内部的成功输出目录
+    if success_folder != movie_path and _is_same_or_descendant(success_folder, movie_path) and success_folder not in ignore_dirs:
+        ignore_dirs.append(success_folder)
 
     return RemoteMoviePathSetting(
         profile_id=profile_id,
@@ -267,25 +258,25 @@ async def drain_remote_source_dir(
     client: WebDavClient,
     setting: RemoteMoviePathSetting,
     *,
+    preserved_files: set[PurePosixPath] | None = None,
     multi_source: bool = False,
 ) -> tuple[int, int]:
-    """刮削收尾清扫：清空待刮削目录内残留文件与全部空子目录，并保留入口空文件夹本身。
+    """刮削收尾清扫：源目录中仅保留失败的单独视频文件（平铺在根部），删除其余所有杂文件与空子目录。
 
     Returns:
-        (moved_count, deleted_count)
+        (kept_failed_count, deleted_count)
     """
+    _ = multi_source
     root_path = setting.movie_path
-    protected_dirs = [setting.success_folder, setting.failed_folder]
+    protected_dirs = [setting.success_folder]
+    preserved = preserved_files or set()
 
-    # 安全防呆：若用户错误把成功或失败目录设成了待刮削目录本身，绝不执行清扫
-    if root_path == setting.success_folder or root_path == setting.failed_folder:
+    # 安全防呆：若用户错误把成功目录设成了待刮削目录本身，绝不执行清扫
+    if root_path == setting.success_folder:
         signal.show_log_text(
-            f" ⚠️ 待刮削目录 {root_path} 与成功/失败输出目录相同，已跳过源目录清空操作以防误移数据。"
+            f" ⚠️ 待刮削目录 {root_path} 与整理成功目录相同，已跳过源目录清理操作以防误删数据。"
         )
         return 0, 0
-
-    action = manager.config.drain_leftover_action
-    signal.show_log_text(f" 🧹 开始清扫源目录残留内容: webdav://{setting.profile_id}{root_path}（策略: {action.value}）")
 
     ignore_set = {d for d in protected_dirs if _is_same_or_descendant(d, root_path)}
     leftover_files: list[RemoteEntry] = []
@@ -298,55 +289,26 @@ async def drain_remote_source_dir(
         signal.show_log_text(f" 🔴 扫描源目录残留失败 ({root_path}): {e}")
         return 0, 0
 
-    moved_count = 0
+    kept_count = 0
     deleted_count = 0
-    base_leftover_root = setting.failed_folder / "_未处理杂文件"
-    if multi_source and root_path.name:
-        base_leftover_root = base_leftover_root / root_path.name
 
     for entry in leftover_files:
-        # 系统隐藏垃圾文件直接清理
-        if entry.name in (".DS_Store", "Thumbs.db", "desktop.ini"):
-            try:
-                await client.delete(entry.path)
-                deleted_count += 1
-            except Exception:
-                pass
+        # 保留本轮刮削失败的视频文件本身（平铺在源目录根部）
+        if entry.path in preserved:
+            kept_count += 1
             continue
+        try:
+            await client.delete(entry.path)
+            deleted_count += 1
+        except Exception as e:
+            signal.show_log_text(f" ⚠️ 删除源目录残留文件失败 ({entry.name}): {e}")
 
-        if action == DrainLeftoverAction.DELETE:
-            try:
-                await client.delete(entry.path)
-                deleted_count += 1
-                signal.show_log_text(f" 🗑 [清空源目录] 删除残留杂文件: {entry.path}")
-            except Exception as e:
-                signal.show_log_text(f" 🔴 删除残留杂文件失败 ({entry.path}): {e}")
-        else:
-            try:
-                rel = entry.path.relative_to(root_path)
-            except ValueError:
-                rel = PurePosixPath(entry.name)
-            dst = join_remote_path(base_leftover_root, rel)
-            try:
-                await client.makedirs(dst.parent)
-                suffix = dst.suffix
-                stem = dst.stem
-                idx = 1
-                while await client.exists(dst):
-                    dst = dst.with_name(f"{stem}_{idx}{suffix}")
-                    idx += 1
-                await client.move(entry.path, dst)
-                moved_count += 1
-                signal.show_log_text(f" 📦 [清空源目录] 残留文件移入失败目录: {entry.path} -> {dst}")
-            except Exception as e:
-                signal.show_log_text(f" 🔴 移动残留文件失败 ({entry.path}): {e}")
-
-    # 清理入口目录内的所有空子目录，但明确保留入口目录 root_path 壳子
+    # 清理入口目录内的所有子目录，明确保留入口目录 root_path 本身及其根部失败视频
     await clean_remote_empty_folders(client, root_path, list(ignore_set), FileMode.Default, force=True)
     signal.show_log_text(
-        f" ✨ 源目录清扫完成（已保留入口空目录 {root_path}）：移入失败目录 {moved_count} 项，删除 {deleted_count} 项"
+        f" ✨ 源目录清理完成（{root_path}）：保留失败视频 {kept_count} 个，已删除其余杂文件 {deleted_count} 项及全部空子目录"
     )
-    return moved_count, deleted_count
+    return kept_count, deleted_count
 
 
 async def check_and_clean_remote_files(media_uris: list[str] | str) -> None:
@@ -527,6 +489,7 @@ class WebDavScraper:
         self._entry_sizes: dict[WebDavUri, int | None] = {}
         self._dir_entries_cache: dict[tuple[str, PurePosixPath], list[RemoteEntry]] = {}
         self._source_root_by_file: dict[WebDavUri, WebDavUri] = {}
+        self._preserved_failed_files: set[tuple[str, PurePosixPath]] = set()
         self._softlink_warned = False
 
     def _get_client(self, profile_id: str) -> WebDavClient:
@@ -678,6 +641,7 @@ class WebDavScraper:
         Flags.reset()
         Flags.scrape_start_time = time.time()
         Flags.file_mode = file_mode
+        self._preserved_failed_files.clear()
         drain_enabled = bool(manager.config.drain_source_dir) and file_mode == FileMode.Default
 
         signal.show_scrape_info("🌐 正在执行 WebDAV 远程刮削...")
@@ -693,8 +657,7 @@ class WebDavScraper:
             signal.show_log_text(" 💡 WebDAV 协议不支持软/硬链接，远程刮削将自动采用 NAS 服务端原位 MOVE 整理。")
         if drain_enabled:
             signal.show_log_text(
-                f" 🧹 已启用「刮削后清空源目录」模式（杂文件策略: {manager.config.drain_leftover_action.value}），"
-                "刮削完成后源目录将不留任何文件（保留入口空目录）。"
+                " 🧹 已启用「刮削后清理源目录」：成功视频移入成功目录，失败视频以单独文件保留在原待刮削目录根部，其余杂文件与空子目录全部自动删除。"
             )
 
         if file_mode == FileMode.Single:
@@ -790,7 +753,14 @@ class WebDavScraper:
             for setting in source_settings:
                 client = self._get_client(setting.profile_id)
                 if drain_enabled:
-                    await drain_remote_source_dir(client, setting, multi_source=multi_source)
+                    kept_for_root = {
+                        p
+                        for pid, p in self._preserved_failed_files
+                        if pid == setting.profile_id and _is_same_or_descendant(p, setting.movie_path)
+                    }
+                    await drain_remote_source_dir(
+                        client, setting, preserved_files=kept_for_root, multi_source=multi_source
+                    )
                 else:
                     await clean_remote_empty_folders(client, setting.movie_path, setting.ignore_dirs, file_mode)
 
@@ -832,47 +802,44 @@ class WebDavScraper:
             )
             raise StopRemoteScrape("手动停止刮削")
 
-    async def _move_remote_to_failed(
+    async def _keep_remote_failed_in_source_root(
         self,
         client: WebDavClient,
         profile_id: str,
-        remote_failed_folder: PurePosixPath,
+        source_root_path: PurePosixPath,
         remote_video_path: PurePosixPath,
         remote_old_dir: PurePosixPath,
-        *,
-        force_move: bool = False,
     ) -> WebDavUri:
+        """刮削失败的视频平铺保留在原始待刮削目录根部（单独文件，不建子目录、不附带杂文件）。"""
         main_mode = manager.config.main_mode
-        if not force_move and (main_mode in (3, 4) or not manager.config.failed_file_move):
+        if main_mode in (3, 4):
+            self._preserved_failed_files.add((profile_id, remote_video_path))
             return format_webdav_uri(profile_id, remote_video_path)
 
         try:
             if not await client.exists(remote_video_path):
                 return format_webdav_uri(profile_id, remote_video_path)
-            await client.makedirs(remote_failed_folder)
-            dst = remote_failed_folder / remote_video_path.name
+
+            if remote_old_dir == source_root_path:
+                self._preserved_failed_files.add((profile_id, remote_video_path))
+                LogBuffer.log().write(f"\n 📌 刮削失败，已保留原视频于待刮削目录根部: {remote_video_path}")
+                return format_webdav_uri(profile_id, remote_video_path)
+
+            await client.makedirs(source_root_path)
+            dst = source_root_path / remote_video_path.name
+            idx = 1
             while dst != remote_video_path and await client.exists(dst):
-                dst = dst.with_name(dst.stem + "@" + dst.suffix)
+                dst = dst.with_name(f"{remote_video_path.stem}_{idx}{remote_video_path.suffix}")
+                idx += 1
             await client.move(remote_video_path, dst)
             self._invalidate_dir_cache(profile_id, remote_old_dir)
-            self._invalidate_dir_cache(profile_id, remote_failed_folder)
-            LogBuffer.log().write(f"\n 🔴 Move remote file to failed folder: {dst}")
-
-            # 同步移动预告片与同名字幕
-            trailer_old_1 = remote_old_dir / (remote_video_path.stem + "-trailer.mp4")
-            trailer_new = remote_failed_folder / (dst.stem + "-trailer.mp4")
-            if trailer_old_1 != trailer_new and await client.exists(trailer_old_1) and not await client.exists(trailer_new):
-                await client.move(trailer_old_1, trailer_new)
-
-            sub_types = [".chs" + i for i in manager.config.sub_type if ".chs" not in i] + list(manager.config.sub_type)
-            for sub in sub_types:
-                sub_old = remote_old_dir / (remote_video_path.stem + sub)
-                sub_new = remote_failed_folder / (dst.stem + sub)
-                if sub_old != sub_new and await client.exists(sub_old) and not await client.exists(sub_new):
-                    await client.move(sub_old, sub_new)
+            self._invalidate_dir_cache(profile_id, source_root_path)
+            self._preserved_failed_files.add((profile_id, dst))
+            LogBuffer.log().write(f"\n 📌 刮削失败，已将视频平铺保留至待刮削目录根部: {dst}")
             return format_webdav_uri(profile_id, dst)
         except Exception as e:
-            LogBuffer.log().write(f"\n 🔴 Failed to move remote file to failed folder: {e}")
+            self._preserved_failed_files.add((profile_id, remote_video_path))
+            LogBuffer.log().write(f"\n 🔴 保留失败视频至待刮削目录根部异常: {e}")
             return format_webdav_uri(profile_id, remote_video_path)
 
     async def _process_one_task(self, task: tuple[WebDavUri, int, int], *, drain_enabled: bool = False) -> None:
@@ -974,13 +941,12 @@ class WebDavScraper:
                 signal.show_list_name("fail", show_data, file_info.number if file_info else remote_uri.stem)
                 if err := LogBuffer.error().get():
                     LogBuffer.log().write(f"\n 🔴 [Failed] Reason: {err}")
-                fail_uri = await self._move_remote_to_failed(
+                fail_uri = await self._keep_remote_failed_in_source_root(
                     client,
                     profile_id,
-                    path_setting.failed_folder,
+                    path_setting.movie_path,
                     remote_video_path,
                     remote_old_dir,
-                    force_move=drain_enabled,
                 )
                 Flags.failed_list.append((fail_uri, LogBuffer.error().get()))  # type: ignore[arg-type]
                 info_str = f"{'🔴 ' + str(Flags.fail_count) + '.':<3} {fail_uri}\n    所在目录: {fail_uri.parent}\n    失败原因: {LogBuffer.error().get()}\n"

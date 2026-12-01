@@ -397,7 +397,6 @@ function FilesPage() {
   const currentMediaPaths = rootsQ.data?.current_media_paths || [];
   const isInMediaPaths = Boolean(curKey && currentMediaPaths.some((p) => normPathKey(p) === curKey));
   const isCurrentSuccessDir = Boolean(curKey && normPathKey(rootsQ.data?.current_success_folder) === curKey);
-  const isCurrentFailedDir = Boolean(curKey && normPathKey(rootsQ.data?.current_failed_folder) === curKey);
 
   const selectedDirPaths = useMemo(
     () => items.filter((i) => i.type === "directory" && selected.has(i.path)).map((i) => i.path),
@@ -937,26 +936,6 @@ function FilesPage() {
                 sx={{ height: 26, fontSize: "0.73rem" }}
               >
                 设为成功目录
-              </Button>
-            )}
-
-            {isCurrentFailedDir ? (
-              <Chip
-                size="small"
-                label="当前失败目录"
-                color="warning"
-                variant="filled"
-                sx={{ height: 26, fontSize: "0.72rem" }}
-              />
-            ) : (
-              <Button
-                variant="outlined"
-                size="small"
-                disabled={!currentPath || updateScrapeDirsMut.isPending}
-                onClick={() => handleUpdateScrapeDirs({ failed_output_folder: currentPath }, "已设为整理失败目录")}
-                sx={{ height: 26, fontSize: "0.73rem" }}
-              >
-                设为失败目录
               </Button>
             )}
 

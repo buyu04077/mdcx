@@ -150,7 +150,6 @@ function WorkbenchPage() {
   }, [rawConfig]);
   const activeMediaPath = inspectedPath || configuredMediaPaths[0] || "./media";
   const activeSuccessFolder = String(rawConfig?.success_output_folder ?? "JAV_output");
-  const activeFailedFolder = String(rawConfig?.failed_output_folder ?? "failed");
   const drainSourceEnabled = rawConfig?.drain_source_dir !== false;
   const runningNow = isRunning || Boolean(statusQ.data?.running);
 
@@ -309,7 +308,7 @@ function WorkbenchPage() {
                 {drainSourceEnabled && (
                   <Chip
                     size="small"
-                    label="刮削后清空源目录"
+                    label="源目录仅留失败视频·其余删除"
                     variant="outlined"
                     sx={{ height: 18, fontSize: "0.66rem", color: tokens.ok, borderColor: tokens.border }}
                   />
@@ -381,7 +380,7 @@ function WorkbenchPage() {
                 className="mono"
                 sx={{ display: "block", mt: 0.35, fontSize: "0.7rem" }}
               >
-                成功 → {activeSuccessFolder} · 失败 → {activeFailedFolder}
+                成功 → {activeSuccessFolder} · 失败视频以单独文件保留在原待刮削目录
               </Typography>
             </Box>
 

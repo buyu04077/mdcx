@@ -40,7 +40,7 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { Config } from "@/client/types.gen";
-import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
+import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
 import { fields } from "@/components/form";
 import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
 import { SchedulerCard } from "@/components/SchedulerCard";
@@ -808,13 +808,7 @@ function SettingsComponent() {
                     return legacy ? [legacy] : [];
                   })()}
                   successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
-                  failedOutputFolder={String(draftData.failed_output_folder ?? "failed")}
                   drainSourceDir={draftData.drain_source_dir !== false}
-                  drainLeftoverAction={
-                    draftData.drain_leftover_action === "delete"
-                      ? "delete"
-                      : ("move_to_failed" as DrainLeftoverActionValue)
-                  }
                   onChange={(patch) => handleFormChange(patch)}
                 />
               )}

@@ -527,6 +527,92 @@ async def newtdisk_creat_symlink(
         signal.reset_buttons_status.emit()
 
 
+async def keep_failed_file_in_source_root(source_root: Path, file_path: Path) -> Path:
+    """将刮削失败的视频平铺保留在原待刮削目录根部（单独文件，不建子目录、不附带杂文件）。"""
+    main_mode = manager.config.main_mode
+    if main_mode in (3, 4) or manager.config.soft_link != 0:
+        LogBuffer.log().write(f"\n 🙊 [Movie] {file_path}")
+        return file_path
+
+    if not await aiofiles.os.path.exists(file_path):
+        return file_path
+
+    try:
+        if file_path.parent.resolve() == source_root.resolve():
+            LogBuffer.log().write(f"\n 📌 刮削失败，已保留原视频于待刮削目录根部: {file_path}")
+            return file_path
+    except Exception:
+        pass
+
+    file_new_path = source_root / file_path.name
+    idx = 1
+    while await aiofiles.os.path.exists(file_new_path) and file_new_path != file_path:
+        file_new_path = source_root / f"{file_path.stem}_{idx}{file_path.suffix}"
+        idx += 1
+
+    try:
+        await aiofiles.os.makedirs(source_root, exist_ok=True)
+        await move_file_async(file_path, file_new_path)
+        LogBuffer.log().write(f"\n 📌 刮削失败，已将视频平铺保留至待刮削目录根部: {file_new_path}")
+        error_info = LogBuffer.error().get()
+        LogBuffer.error().clear()
+        LogBuffer.error().write(error_info.replace(str(file_path), str(file_new_path)))
+        return file_new_path
+    except Exception as e:
+        LogBuffer.log().write(f"\n 🔴 保留失败视频至待刮削目录根部异常: {e}")
+        return file_path
+
+
+async def drain_local_source_dir(
+    source_root: Path,
+    success_folder: Path,
+    preserved_files: set[Path],
+) -> tuple[int, int]:
+    """清理本地待刮削目录：仅保留失败的单独视频文件，删除其余所有杂文件与空子目录。"""
+    try:
+        root_resolved = source_root.resolve()
+        succ_resolved = success_folder.resolve()
+    except Exception:
+        return 0, 0
+    if root_resolved == succ_resolved or not root_resolved.is_dir():
+        return 0, 0
+
+    preserved_resolved = {p.resolve() for p in preserved_files}
+    kept_count = 0
+    deleted_count = 0
+
+    def _walk_and_clean() -> tuple[int, int]:
+        kept = 0
+        deleted = 0
+        for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=False):
+            cur = Path(dirpath).resolve()
+            if cur == succ_resolved or succ_resolved in cur.parents:
+                continue
+            for fname in filenames:
+                fp = (cur / fname).resolve()
+                if fp in preserved_resolved:
+                    kept += 1
+                    continue
+                try:
+                    fp.unlink(missing_ok=True)
+                    deleted += 1
+                except Exception:
+                    pass
+            if cur != root_resolved:
+                try:
+                    if not any(cur.iterdir()):
+                        cur.rmdir()
+                except Exception:
+                    pass
+        return kept, deleted
+
+    kept_count, deleted_count = await asyncio.to_thread(_walk_and_clean)
+    signal.show_log_text(
+        f" ✨ 源目录清理完成（{source_root}）：保留失败视频 {kept_count} 个，已删除其余杂文件 {deleted_count} 项及全部空子目录"
+    )
+    return kept_count, deleted_count
+
+
 async def move_file_to_failed_folder(failed_folder: Path, file_path: Path, folder_old_path: Path) -> Path:
     # 更新模式、读取模式，不移动失败文件；不移动文件-关时，不移动； 软硬链接开时，不移动
     main_mode = manager.config.main_mode

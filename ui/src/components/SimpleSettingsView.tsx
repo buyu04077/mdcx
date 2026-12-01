@@ -24,7 +24,7 @@ import {
   type CookieCheckItem,
   type EmbyTestResponse,
 } from "@/api/studioApi";
-import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
+import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
 import { NamingTemplateBuilder } from "@/components/NamingTemplateBuilder";
 import { GlobeIcon, SparklesIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
@@ -252,11 +252,7 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
       <DirectoryWorkflowCard
         mediaPaths={mediaPaths}
         successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
-        failedOutputFolder={String(draftData.failed_output_folder ?? "failed")}
         drainSourceDir={draftData.drain_source_dir !== false}
-        drainLeftoverAction={
-          draftData.drain_leftover_action === "delete" ? "delete" : ("move_to_failed" as DrainLeftoverActionValue)
-        }
         onChange={(patch) => onPatch(patch)}
       />
 

@@ -716,23 +716,20 @@ async def test_webdav_multi_dir_scrape_and_drain_move_to_failed(tmp_path: Path):
             assert Flags.succ_count == 1
             assert Flags.fail_count == 1
 
-            # 1. 两个待刮削入口目录本身保留，但内部彻底为空（不留任何文件或子目录）
+            # 1. InboxA（仅含成功片与杂文件）彻底清空且保留入口目录
             assert inbox_a.is_dir()
             assert list(inbox_a.iterdir()) == []
-            assert inbox_b.is_dir()
-            assert list(inbox_b.iterdir()) == []
 
-            # 2. 成功目录包含整理好的 OK-001 视频与 NFO
+            # 2. InboxB（含失败片与杂文件）仅保留扁平的单独失败视频文件，所有子目录与杂文件均已删除
+            assert inbox_b.is_dir()
+            assert [p.name for p in inbox_b.iterdir()] == ["FAIL-999.mp4"]
+            assert (inbox_b / "FAIL-999.mp4").is_file()
+            assert not (inbox_b / "nested").exists()
+
+            # 3. 成功目录包含整理好的 OK-001 视频与 NFO
             succ_dir = nas_root / "Organized" / "Success"
             assert len(list(succ_dir.rglob("*.mp4"))) == 1
             assert len(list(succ_dir.rglob("*.nfo"))) == 1
-
-            # 3. 失败目录包含 FAIL-999 视频以及两份残留杂文件（.DS_Store 已被清理）
-            fail_dir = nas_root / "Organized" / "Failed"
-            assert (fail_dir / "FAIL-999.mp4").is_file()
-            assert (fail_dir / "_未处理杂文件" / "InboxA" / "sub1" / "readme.txt").is_file()
-            assert (fail_dir / "_未处理杂文件" / "InboxB" / "nested" / "ad_banner.jpg").is_file()
-            assert not list(fail_dir.rglob(".DS_Store"))
 
             # 4. 零视频下载
             assert [p for m, p in srv.request_log if m == "GET" and p.endswith(".mp4")] == []
@@ -781,8 +778,10 @@ async def test_webdav_drain_delete_leftovers_mode(tmp_path: Path):
                 await Scraper(DummyProvider()).run(FileMode.Default, None)  # type: ignore[arg-type]
 
             assert inbox.is_dir()
-            assert list(inbox.iterdir()) == []
-            assert (nas_root / "OutFail" / "MISS-404.mp4").is_file()
+            # 失败视频平铺保留在原待刮削目录根部，原嵌套子目录与杂文件全部删除
+            assert [p.name for p in inbox.iterdir()] == ["MISS-404.mp4"]
+            assert (inbox / "MISS-404.mp4").is_file()
+            assert not (inbox / "pack").exists()
             assert not (nas_root / "OutFail" / "_未处理杂文件").exists()
         finally:
             manager.config = backup
@@ -813,34 +812,21 @@ def test_scrape_dirs_api_and_spa_fallback(tmp_path: Path):
         test_reg.create_profile(profile_id="nas-cfg", name="NAS", url=srv.base_url, username="nasuser", password="naspass")
         client = TestClient(server.app)
         try:
-            # 1. 合法多目录 + 成功/失败目录保存
+            # 1. 合法多目录 + 成功目录保存
             r_ok = client.put(
                 "/api/v1/files/scrape-dirs",
                 headers=headers,
                 json={
                     "media_paths": ["webdav://nas-cfg/Dir1", "webdav://nas-cfg/Dir2"],
                     "success_output_folder": "webdav://nas-cfg/Succ",
-                    "failed_output_folder": "webdav://nas-cfg/Fail",
                     "drain_source_dir": True,
-                    "drain_leftover_action": "delete",
                 },
             )
             assert r_ok.status_code == 200, r_ok.text
             assert r_ok.json()["media_paths"] == ["webdav://nas-cfg/Dir1", "webdav://nas-cfg/Dir2"]
-            assert r_ok.json()["drain_leftover_action"] == "delete"
+            assert r_ok.json()["success_output_folder"] == "webdav://nas-cfg/Succ"
 
-            # 2. 防呆：成功目录不能等于失败目录
-            r_bad1 = client.put(
-                "/api/v1/files/scrape-dirs",
-                headers=headers,
-                json={
-                    "success_output_folder": "webdav://nas-cfg/Succ",
-                    "failed_output_folder": "webdav://nas-cfg/Succ",
-                },
-            )
-            assert r_bad1.status_code == 400
-
-            # 3. 防呆：待刮削目录不能等于成功目录
+            # 2. 防呆：待刮削目录不能等于成功目录
             r_bad2 = client.put(
                 "/api/v1/files/scrape-dirs",
                 headers=headers,
