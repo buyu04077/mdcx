@@ -1,8 +1,10 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 
@@ -44,7 +46,26 @@ def create_app() -> FastAPI:
     app.add_middleware(WebSocketProtocolBearerMiddleware)
 
     app.include_router(api)
-    app.mount("/", StaticFiles(directory="ui/dist", html=True), name="ui")
+
+    ui_dist = Path("ui/dist").resolve()
+    if ui_dist.is_dir():
+        static_dir = ui_dist / "static"
+        if static_dir.is_dir():
+            app.mount("/static", StaticFiles(directory=str(static_dir)), name="ui-static")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa_fallback(full_path: str):
+            """SPA History 回退：支持在 8000 端口直接刷新 /files、/settings 等任意前端子路由"""
+            if full_path == "api" or full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not Found")
+            if full_path:
+                candidate = (ui_dist / full_path).resolve()
+                if candidate.is_relative_to(ui_dist) and candidate.is_file():
+                    return FileResponse(candidate)
+            index_file = ui_dist / "index.html"
+            if index_file.is_file():
+                return FileResponse(index_file)
+            raise HTTPException(status_code=404, detail="WebUI build artifacts not found in ui/dist")
 
     return app
 

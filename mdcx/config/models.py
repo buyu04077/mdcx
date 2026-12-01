@@ -5,7 +5,7 @@ from datetime import timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 from pydantic.fields import FieldInfo
 
 from ..gen.field_enums import CrawlerResultFields
@@ -15,6 +15,7 @@ from .enums import (
     CDChar,
     CleanAction,
     DownloadableFile,
+    DrainLeftoverAction,
     EmbyAction,
     FieldRule,
     HDPicSource,
@@ -31,7 +32,7 @@ from .enums import (
     Translator,
     Website,
 )
-from .ui_schema import ServerPathDirectory, extract_ui_schema_recursive
+from .ui_schema import ServerPathDirectory, ServerPathDirectoryMultiple, extract_ui_schema_recursive
 
 
 def str_to_list(v: str | list[Any] | None, sep: Literal[",", "|"] = ",", unique: bool = True) -> list[str]:
@@ -95,10 +96,26 @@ class FieldConfig(BaseModel):
 class Config(BaseModel):
     model_config = ConfigDict()
     # region: General Settings
-    media_path: str = ServerPathDirectory("./media", title="媒体路径", initial_path=SAFE_DIRS[0].as_posix())
+    media_path: str = ServerPathDirectory("./media", title="媒体路径（兼容单路径）", initial_path=SAFE_DIRS[0].as_posix())
+    media_paths: list[str] = ServerPathDirectoryMultiple(
+        [],
+        title="待刮削目录（支持多选）",
+        initial_path=SAFE_DIRS[0].as_posix(),
+        description="支持同时配置多个本地或 WebDAV 待刮削目录；为空时自动回退使用上方旧版 media_path。",
+    )
     softlink_path: str = ServerPathDirectory("softlink", title="软链接路径", ref_field="media_path")
-    success_output_folder: str = ServerPathDirectory("JAV_output", title="成功输出目录", ref_field="media_path")
-    failed_output_folder: str = ServerPathDirectory("failed", title="失败输出目录", ref_field="media_path")
+    success_output_folder: str = ServerPathDirectory("JAV_output", title="整理成功目录", ref_field="media_path")
+    failed_output_folder: str = ServerPathDirectory("failed", title="整理失败目录", ref_field="media_path")
+    drain_source_dir: bool = Field(
+        default=True,
+        title="刮削完成后清空源目录",
+        description="启用后强制将所有视频归入成功或失败目录，并清扫残留杂文件与全部空子目录（保留入口空文件夹本身）。",
+    )
+    drain_leftover_action: DrainLeftoverAction = Field(
+        default=DrainLeftoverAction.MOVE_TO_FAILED,
+        title="源目录残留杂文件处理",
+        description="启用清空源目录后，对非视频杂文件（如宣传图、文本、未匹配压缩包等）的处理方式。",
+    )
     extrafanart_folder: str = ServerPathDirectory("extrafanart_copy", title="额外剧照目录")
     media_type: list[str] = Field(
         default_factory=lambda: [
@@ -883,6 +900,33 @@ class Config(BaseModel):
         data = handle_dict(cls.model_fields, data)
         cls.update(data)
         return cls.model_validate(data)
+
+    @model_validator(mode="after")
+    def _sync_media_paths(self) -> "Config":
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in self.media_paths:
+            val = raw.strip()
+            if val and val not in seen:
+                seen.add(val)
+                cleaned.append(val)
+        self.media_paths = cleaned
+        if cleaned:
+            self.media_path = cleaned[0]
+        return self
+
+    def get_media_paths(self) -> list[str]:
+        """返回去重后的待刮削目录列表，未配置 media_paths 时自动兼容单路径 media_path。"""
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in self.media_paths:
+            val = raw.strip()
+            if val and val not in seen:
+                seen.add(val)
+                cleaned.append(val)
+        if not cleaned and self.media_path and self.media_path.strip():
+            cleaned.append(self.media_path.strip())
+        return cleaned
 
     @classmethod
     @lru_cache

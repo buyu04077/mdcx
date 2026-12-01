@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from mdcx.config.enums import DownloadableFile, NoEscape
+from mdcx.config.enums import DownloadableFile, DrainLeftoverAction, NoEscape
 from mdcx.config.manager import manager
 from mdcx.core.scraper import Scraper
 from mdcx.models.enums import FileMode
@@ -633,3 +633,227 @@ async def test_webdav_remote_scraper_full_pipeline(tmp_path: Path):
             manager.config.del_empty_folder = orig_del_empty
             manager.config.success_file_move = orig_success_move
             manager.config.success_file_rename = orig_success_rename
+
+
+@pytest.mark.asyncio
+async def test_webdav_multi_dir_scrape_and_drain_move_to_failed(tmp_path: Path):
+    """验证多选待刮削目录 + 单选成功/失败目录 + 清空源目录（移入失败目录策略），且保留入口空文件夹本身。"""
+    nas_root = tmp_path / "nas_multi"
+    inbox_a = nas_root / "InboxA"
+    inbox_b = nas_root / "InboxB"
+    (inbox_a / "sub1").mkdir(parents=True)
+    (inbox_b / "nested").mkdir(parents=True)
+    (nas_root / "Organized" / "Success").mkdir(parents=True)
+    (nas_root / "Organized" / "Failed").mkdir(parents=True)
+
+    # InboxA: 1 个成功视频 + 杂文件 + OS 隐藏文件
+    (inbox_a / "sub1" / "OK-001.mp4").write_bytes(b"OK_VIDEO" * 512)
+    (inbox_a / "sub1" / "readme.txt").write_text("附带说明", encoding="utf-8")
+    (inbox_a / "sub1" / ".DS_Store").write_bytes(b"mac")
+
+    # InboxB: 1 个失败视频 + 宣传广告图
+    (inbox_b / "nested" / "FAIL-999.mp4").write_bytes(b"FAIL_VIDEO" * 512)
+    (inbox_b / "nested" / "ad_banner.jpg").write_bytes(b"FAKE_JPG")
+
+    test_reg = WebDavRegistry(store_path=tmp_path / "multi_profiles.json")
+
+    ok_res = CrawlersResult.empty()
+    ok_res.number = "OK-001"
+    ok_res.title = "多目录测试成功作品"
+    ok_res.actors = ["演员甲"]
+    ok_res.all_actors = ["演员甲"]
+    ok_res.year = "2025"
+    ok_res.release = "2025-06-01"
+    ok_res.mosaic = "有码"
+
+    async def fake_crawl(task, file_mode):
+        if "OK-001" in task.number:
+            return ok_res
+        return None
+
+    class DummyProvider:
+        async def close(self):
+            return None
+
+    from mdcx.storage import remote_scraper as rs_mod
+
+    backup = manager.config.model_copy(deep=True)
+    with LocalWebDavServer(nas_root) as srv:
+        test_reg.create_profile(
+            profile_id="multi-nas",
+            name="多目录测试 NAS",
+            url=srv.base_url,
+            username="nasuser",
+            password="naspass",
+        )
+        try:
+            manager.config.media_paths = ["webdav://multi-nas/InboxA", "webdav://multi-nas/InboxB"]
+            manager.config.media_path = "webdav://multi-nas/InboxA"
+            manager.config.success_output_folder = "webdav://multi-nas/Organized/Success"
+            manager.config.failed_output_folder = "webdav://multi-nas/Organized/Failed"
+            manager.config.drain_source_dir = True
+            manager.config.drain_leftover_action = DrainLeftoverAction.MOVE_TO_FAILED
+            # 刻意关闭原开关，验证 drain_source_dir=True 强制保证源目录不留东西
+            manager.config.success_file_move = False
+            manager.config.failed_file_move = False
+            manager.config.main_mode = 1
+            manager.config.soft_link = 0
+            manager.config.download_files = [DownloadableFile.NFO]
+            manager.config.no_escape = [NoEscape.NO_SKIP_SMALL_FILE, NoEscape.RECORD_SUCCESS_FILE]
+            manager.config.hd_get = "path"
+            manager.config.folder_name = "actor/number"
+            manager.config.naming_file = "number"
+            Flags.success_list.clear()
+
+            with (
+                patch.object(rs_mod, "webdav_registry", test_reg),
+                patch.object(rs_mod.FileScraper, "run", side_effect=fake_crawl),
+                patch.object(rs_mod, "translate_title_outline", new=AsyncMock(return_value=None)),
+                patch.object(rs_mod, "translate_actor", new=AsyncMock(return_value=None)),
+            ):
+                await Scraper(DummyProvider()).run(FileMode.Default, None)  # type: ignore[arg-type]
+
+            assert Flags.succ_count == 1
+            assert Flags.fail_count == 1
+
+            # 1. 两个待刮削入口目录本身保留，但内部彻底为空（不留任何文件或子目录）
+            assert inbox_a.is_dir()
+            assert list(inbox_a.iterdir()) == []
+            assert inbox_b.is_dir()
+            assert list(inbox_b.iterdir()) == []
+
+            # 2. 成功目录包含整理好的 OK-001 视频与 NFO
+            succ_dir = nas_root / "Organized" / "Success"
+            assert len(list(succ_dir.rglob("*.mp4"))) == 1
+            assert len(list(succ_dir.rglob("*.nfo"))) == 1
+
+            # 3. 失败目录包含 FAIL-999 视频以及两份残留杂文件（.DS_Store 已被清理）
+            fail_dir = nas_root / "Organized" / "Failed"
+            assert (fail_dir / "FAIL-999.mp4").is_file()
+            assert (fail_dir / "_未处理杂文件" / "InboxA" / "sub1" / "readme.txt").is_file()
+            assert (fail_dir / "_未处理杂文件" / "InboxB" / "nested" / "ad_banner.jpg").is_file()
+            assert not list(fail_dir.rglob(".DS_Store"))
+
+            # 4. 零视频下载
+            assert [p for m, p in srv.request_log if m == "GET" and p.endswith(".mp4")] == []
+        finally:
+            manager.config = backup
+
+
+@pytest.mark.asyncio
+async def test_webdav_drain_delete_leftovers_mode(tmp_path: Path):
+    """验证清空源目录选择 '直接删除非视频杂文件' 策略。"""
+    nas_root = tmp_path / "nas_del"
+    inbox = nas_root / "Inbox"
+    (inbox / "pack").mkdir(parents=True)
+    (nas_root / "OutSucc").mkdir()
+    (nas_root / "OutFail").mkdir()
+
+    (inbox / "pack" / "MISS-404.mp4").write_bytes(b"MISS_VIDEO" * 256)
+    (inbox / "pack" / "junk.url").write_text("[InternetShortcut]", encoding="utf-8")
+
+    test_reg = WebDavRegistry(store_path=tmp_path / "del_profiles.json")
+
+    class DummyProvider:
+        async def close(self):
+            return None
+
+    from mdcx.storage import remote_scraper as rs_mod
+
+    backup = manager.config.model_copy(deep=True)
+    with LocalWebDavServer(nas_root) as srv:
+        test_reg.create_profile(profile_id="del-nas", name="删除杂文件测试", url=srv.base_url, username="nasuser", password="naspass")
+        try:
+            manager.config.media_paths = ["webdav://del-nas/Inbox"]
+            manager.config.media_path = "webdav://del-nas/Inbox"
+            manager.config.success_output_folder = "webdav://del-nas/OutSucc"
+            manager.config.failed_output_folder = "webdav://del-nas/OutFail"
+            manager.config.drain_source_dir = True
+            manager.config.drain_leftover_action = DrainLeftoverAction.DELETE
+            manager.config.main_mode = 1
+            manager.config.no_escape = [NoEscape.NO_SKIP_SMALL_FILE]
+            manager.config.hd_get = "path"
+
+            with (
+                patch.object(rs_mod, "webdav_registry", test_reg),
+                patch.object(rs_mod.FileScraper, "run", new=AsyncMock(return_value=None)),
+            ):
+                await Scraper(DummyProvider()).run(FileMode.Default, None)  # type: ignore[arg-type]
+
+            assert inbox.is_dir()
+            assert list(inbox.iterdir()) == []
+            assert (nas_root / "OutFail" / "MISS-404.mp4").is_file()
+            assert not (nas_root / "OutFail" / "_未处理杂文件").exists()
+        finally:
+            manager.config = backup
+
+
+def test_scrape_dirs_api_and_spa_fallback(tmp_path: Path):
+    """验证多目录配置接口防呆校验与 8000 端口 SPA 子路由刷新回退。"""
+    nas_root = tmp_path / "nas_dirs"
+    (nas_root / "Dir1").mkdir(parents=True)
+    (nas_root / "Dir2").mkdir(parents=True)
+    (nas_root / "Succ").mkdir(parents=True)
+    (nas_root / "Fail").mkdir(parents=True)
+    os.environ["MDCX_DEV"] = "true"
+
+    import server
+    from mdcx.server.api.v1 import files as files_api
+    from mdcx.server.api.v1 import webdav as webdav_api
+
+    test_reg = WebDavRegistry(store_path=tmp_path / "dirs_profiles.json")
+    headers = {"X-API-KEY": "test"}
+    backup = manager.config.model_copy(deep=True)
+
+    with (
+        LocalWebDavServer(nas_root) as srv,
+        patch.object(webdav_api, "webdav_registry", test_reg),
+        patch.object(files_api, "webdav_registry", test_reg),
+    ):
+        test_reg.create_profile(profile_id="nas-cfg", name="NAS", url=srv.base_url, username="nasuser", password="naspass")
+        client = TestClient(server.app)
+        try:
+            # 1. 合法多目录 + 成功/失败目录保存
+            r_ok = client.put(
+                "/api/v1/files/scrape-dirs",
+                headers=headers,
+                json={
+                    "media_paths": ["webdav://nas-cfg/Dir1", "webdav://nas-cfg/Dir2"],
+                    "success_output_folder": "webdav://nas-cfg/Succ",
+                    "failed_output_folder": "webdav://nas-cfg/Fail",
+                    "drain_source_dir": True,
+                    "drain_leftover_action": "delete",
+                },
+            )
+            assert r_ok.status_code == 200, r_ok.text
+            assert r_ok.json()["media_paths"] == ["webdav://nas-cfg/Dir1", "webdav://nas-cfg/Dir2"]
+            assert r_ok.json()["drain_leftover_action"] == "delete"
+
+            # 2. 防呆：成功目录不能等于失败目录
+            r_bad1 = client.put(
+                "/api/v1/files/scrape-dirs",
+                headers=headers,
+                json={
+                    "success_output_folder": "webdav://nas-cfg/Succ",
+                    "failed_output_folder": "webdav://nas-cfg/Succ",
+                },
+            )
+            assert r_bad1.status_code == 400
+
+            # 3. 防呆：待刮削目录不能等于成功目录
+            r_bad2 = client.put(
+                "/api/v1/files/scrape-dirs",
+                headers=headers,
+                json={"add_media_paths": ["webdav://nas-cfg/Succ"]},
+            )
+            assert r_bad2.status_code == 400
+
+            # 4. 8000 端口 SPA 回退验证：刷新 /files 与 /settings 返回 HTML 200，未知 /api/ 返回 404
+            r_spa = client.get("/files")
+            assert r_spa.status_code == 200
+            assert "text/html" in r_spa.headers.get("content-type", "")
+            r_api_404 = client.get("/api/v1/not-exist", headers=headers)
+            assert r_api_404.status_code == 404
+        finally:
+            manager.config = backup
+            manager.save()

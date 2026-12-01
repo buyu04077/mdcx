@@ -12,8 +12,15 @@ from typing import TYPE_CHECKING
 
 from ..base.file import copy_trailer_to_theme_videos, pic_some_deal, save_success_list
 from ..base.image import extrafanart_copy2, extrafanart_extras_copy
-from ..config.enums import DownloadableFile, EmbyAction, KeepableFile, NoEscape, ReadMode, Switch
-from ..config.extend import need_clean
+from ..config.enums import (
+    DownloadableFile,
+    DrainLeftoverAction,
+    EmbyAction,
+    KeepableFile,
+    NoEscape,
+    ReadMode,
+    Switch,
+)
 from ..config.manager import manager
 from ..config.models import CleanAction
 from ..core.file import _generate_file_name, _get_folder_path, get_file_info_v2
@@ -74,16 +81,35 @@ class RemoteMoviePathSetting:
     ignore_dirs: list[PurePosixPath]
 
 
-def _resolve_remote_subpath(raw: str, profile_id: str, base_movie_path: PurePosixPath, end_folder_name: str) -> PurePosixPath:
+def _is_same_or_descendant(path: PurePosixPath, ancestor: PurePosixPath) -> bool:
+    p_str = path.as_posix().rstrip("/") or "/"
+    a_str = ancestor.as_posix().rstrip("/") or "/"
+    if p_str == a_str:
+        return True
+    if a_str == "/":
+        return True
+    return p_str.startswith(a_str + "/")
+
+
+def _resolve_remote_subpath(
+    raw: str,
+    profile_id: str,
+    base_movie_path: PurePosixPath,
+    end_folder_name: str,
+    *,
+    field_label: str = "目录",
+) -> PurePosixPath:
     replaced = (raw or "").replace("end_folder_name", end_folder_name).strip()
     if not replaced:
         return base_movie_path
     if is_webdav_uri(replaced):
         pid, rpath = parse_webdav_uri(replaced)
-        if pid == profile_id:
-            return rpath
-        # 不同存储源时回退至默认子目录
-        return join_remote_path(base_movie_path, rpath.name or "output")
+        if pid != profile_id:
+            raise ValueError(
+                f"{field_label}（webdav://{pid}{rpath}）与待刮削目录（webdav://{profile_id}{base_movie_path}）不在同一个 WebDAV 存储源，"
+                "无法执行 NAS 服务端零流量移动，请确保源目录、成功目录、失败目录位于同一个 WebDAV 源下。"
+            )
+        return rpath
     posix_raw = replaced.replace("\\", "/")
     if posix_raw.startswith("/"):
         return normalize_posix_path(posix_raw)
@@ -94,7 +120,7 @@ def resolve_remote_movie_paths(
     media_uri: str | Path,
     file_uri: WebDavUri | None = None,
 ) -> RemoteMoviePathSetting:
-    """将配置中的媒体目录、成功目录、失败目录、排除目录解析为同一 WebDAV 源下的 PurePosixPath。"""
+    """将配置中的待刮削目录、成功目录、失败目录、排除目录解析为同一 WebDAV 源下的 PurePosixPath。"""
     if is_webdav_uri(media_uri):
         profile_id, movie_path = parse_webdav_uri(media_uri)
     elif file_uri is not None:
@@ -105,15 +131,28 @@ def resolve_remote_movie_paths(
 
     end_folder_name = movie_path.name or "root"
     success_folder = _resolve_remote_subpath(
-        manager.config.success_output_folder, profile_id, movie_path, end_folder_name
+        manager.config.success_output_folder,
+        profile_id,
+        movie_path,
+        end_folder_name,
+        field_label="整理成功目录",
     )
     failed_folder = _resolve_remote_subpath(
-        manager.config.failed_output_folder, profile_id, movie_path, end_folder_name
+        manager.config.failed_output_folder,
+        profile_id,
+        movie_path,
+        end_folder_name,
+        field_label="整理失败目录",
     )
     ignore_dirs: list[PurePosixPath] = []
     for folder in manager.config.folders:
         if folder:
-            ignore_dirs.append(_resolve_remote_subpath(folder, profile_id, movie_path, end_folder_name))
+            try:
+                ignore_dirs.append(
+                    _resolve_remote_subpath(folder, profile_id, movie_path, end_folder_name, field_label="排除目录")
+                )
+            except ValueError:
+                continue
 
     if file_uri is not None:
         _, file_rpath = parse_webdav_uri(file_uri)
@@ -129,6 +168,11 @@ def resolve_remote_movie_paths(
             failed_folder = normalize_posix_path(
                 failed_folder.as_posix().replace("first_folder_name", first_folder_name)
             )
+
+    # 防循环：自动排除位于源目录内部的成功目录与失败目录
+    for protected in (success_folder, failed_folder):
+        if protected != movie_path and _is_same_or_descendant(protected, movie_path) and protected not in ignore_dirs:
+            ignore_dirs.append(protected)
 
     return RemoteMoviePathSetting(
         profile_id=profile_id,
@@ -168,21 +212,24 @@ async def clean_remote_empty_folders(
     root_path: PurePosixPath,
     ignore_dirs: list[PurePosixPath],
     file_mode: FileMode,
+    *,
+    force: bool = False,
 ) -> None:
+    """清理 root_path 内部的所有空子目录（始终保留 root_path 入口目录本身）。"""
     start_time = time.time()
-    if not manager.config.del_empty_folder or file_mode == FileMode.Again:
+    if (not force and not manager.config.del_empty_folder) or file_mode == FileMode.Again:
         return
-    signal.set_label_file_path.emit("🗑 正在清理 WebDAV 远程空文件夹，请等待...")
-    signal.show_log_text(" ⏳ Cleaning remote WebDAV empty folders...")
+    signal.set_label_file_path.emit("🗑 正在清理 WebDAV 远程空子目录，请等待...")
+    signal.show_log_text(f" ⏳ Cleaning remote WebDAV empty folders under {root_path}...")
 
-    ignored = set() if NoEscape.FOLDER in manager.config.no_escape else set(ignore_dirs)
+    ignored = set(ignore_dirs)
     all_dirs: list[PurePosixPath] = []
     skip_dirs: set[PurePosixPath] = set()
 
     try:
         async for current, dirs, files in client.walk(root_path, ignore_dirs=ignored):
             file_names = {f.name for f in files}
-            if "skip" in file_names or ".skip" in file_names or ".ignore" in file_names:
+            if not force and ("skip" in file_names or ".skip" in file_names or ".ignore" in file_names):
                 skip_dirs.add(current)
                 continue
             if current != root_path:
@@ -191,10 +238,12 @@ async def clean_remote_empty_folders(
         signal.show_log_text(f" 🔴 遍历远程空目录失败: {e}")
         return
 
-    # 按深度从深到浅逐级清理
     all_dirs.sort(key=lambda p: len(p.parts), reverse=True)
     for folder in all_dirs:
-        if any(folder == sd or str(folder).startswith(str(sd) + "/") for sd in skip_dirs):
+        if any(_is_same_or_descendant(folder, sd) for sd in skip_dirs):
+            continue
+        # 若某目录本身是受保护目录（如 success/failed）或其祖先目录，绝不删除
+        if any(_is_same_or_descendant(prot, folder) or _is_same_or_descendant(folder, prot) for prot in ignored):
             continue
         try:
             entries = await client.list_dir(folder)
@@ -214,29 +263,119 @@ async def clean_remote_empty_folders(
     signal.show_log_text("=" * 80)
 
 
-async def check_and_clean_remote_files(media_uri: str) -> None:
-    """工具箱：清理 WebDAV 远程目录垃圾文件与空文件夹。"""
+async def drain_remote_source_dir(
+    client: WebDavClient,
+    setting: RemoteMoviePathSetting,
+    *,
+    multi_source: bool = False,
+) -> tuple[int, int]:
+    """刮削收尾清扫：清空待刮削目录内残留文件与全部空子目录，并保留入口空文件夹本身。
+
+    Returns:
+        (moved_count, deleted_count)
+    """
+    root_path = setting.movie_path
+    protected_dirs = [setting.success_folder, setting.failed_folder]
+
+    # 安全防呆：若用户错误把成功或失败目录设成了待刮削目录本身，绝不执行清扫
+    if root_path == setting.success_folder or root_path == setting.failed_folder:
+        signal.show_log_text(
+            f" ⚠️ 待刮削目录 {root_path} 与成功/失败输出目录相同，已跳过源目录清空操作以防误移数据。"
+        )
+        return 0, 0
+
+    action = manager.config.drain_leftover_action
+    signal.show_log_text(f" 🧹 开始清扫源目录残留内容: webdav://{setting.profile_id}{root_path}（策略: {action.value}）")
+
+    ignore_set = {d for d in protected_dirs if _is_same_or_descendant(d, root_path)}
+    leftover_files: list[RemoteEntry] = []
+    try:
+        async for current, _, files in client.walk(root_path, ignore_dirs=ignore_set):
+            if any(_is_same_or_descendant(current, prot) for prot in ignore_set):
+                continue
+            leftover_files.extend(files)
+    except Exception as e:
+        signal.show_log_text(f" 🔴 扫描源目录残留失败 ({root_path}): {e}")
+        return 0, 0
+
+    moved_count = 0
+    deleted_count = 0
+    base_leftover_root = setting.failed_folder / "_未处理杂文件"
+    if multi_source and root_path.name:
+        base_leftover_root = base_leftover_root / root_path.name
+
+    for entry in leftover_files:
+        # 系统隐藏垃圾文件直接清理
+        if entry.name in (".DS_Store", "Thumbs.db", "desktop.ini"):
+            try:
+                await client.delete(entry.path)
+                deleted_count += 1
+            except Exception:
+                pass
+            continue
+
+        if action == DrainLeftoverAction.DELETE:
+            try:
+                await client.delete(entry.path)
+                deleted_count += 1
+                signal.show_log_text(f" 🗑 [清空源目录] 删除残留杂文件: {entry.path}")
+            except Exception as e:
+                signal.show_log_text(f" 🔴 删除残留杂文件失败 ({entry.path}): {e}")
+        else:
+            try:
+                rel = entry.path.relative_to(root_path)
+            except ValueError:
+                rel = PurePosixPath(entry.name)
+            dst = join_remote_path(base_leftover_root, rel)
+            try:
+                await client.makedirs(dst.parent)
+                suffix = dst.suffix
+                stem = dst.stem
+                idx = 1
+                while await client.exists(dst):
+                    dst = dst.with_name(f"{stem}_{idx}{suffix}")
+                    idx += 1
+                await client.move(entry.path, dst)
+                moved_count += 1
+                signal.show_log_text(f" 📦 [清空源目录] 残留文件移入失败目录: {entry.path} -> {dst}")
+            except Exception as e:
+                signal.show_log_text(f" 🔴 移动残留文件失败 ({entry.path}): {e}")
+
+    # 清理入口目录内的所有空子目录，但明确保留入口目录 root_path 壳子
+    await clean_remote_empty_folders(client, root_path, list(ignore_set), FileMode.Default, force=True)
+    signal.show_log_text(
+        f" ✨ 源目录清扫完成（已保留入口空目录 {root_path}）：移入失败目录 {moved_count} 项，删除 {deleted_count} 项"
+    )
+    return moved_count, deleted_count
+
+
+async def check_and_clean_remote_files(media_uris: list[str] | str) -> None:
+    """工具箱：清理一个或多个 WebDAV 远程目录的垃圾文件与空文件夹。"""
+    uris = [media_uris] if isinstance(media_uris, str) else [u for u in media_uris if is_webdav_uri(u)]
     signal.change_buttons_status.emit()
     start_time = time.time()
-    path_setting = resolve_remote_movie_paths(media_uri)
     signal.show_log_text("🍯 🍯 🍯 NOTE: START CHECKING AND CLEAN REMOTE WEBDAV FILES!!!")
     signal.show_log_text(f"\n ⏰ Start time: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())}")
-    signal.show_log_text(f" 🌐 Remote WebDAV path: {media_uri}")
     total = succ = fail = 0
     try:
-        async with webdav_registry.create_client(path_setting.profile_id) as client:
-            async for _, _, files in client.walk(path_setting.movie_path):
-                for entry in files:
-                    if _need_clean_remote(entry):
-                        total += 1
-                        try:
-                            await client.delete(entry.path)
-                            succ += 1
-                            signal.show_log_text(f" 🗑 Clean remote: {entry.path}")
-                        except Exception as e:
-                            fail += 1
-                            signal.show_log_text(f" 🗑 Clean remote error ({entry.path}): {e}")
-            await clean_remote_empty_folders(client, path_setting.movie_path, path_setting.ignore_dirs, FileMode.Default)
+        for media_uri in uris:
+            path_setting = resolve_remote_movie_paths(media_uri)
+            signal.show_log_text(f" 🌐 Remote WebDAV path: {media_uri}")
+            async with webdav_registry.create_client(path_setting.profile_id) as client:
+                async for _, _, files in client.walk(path_setting.movie_path, ignore_dirs=set(path_setting.ignore_dirs)):
+                    for entry in files:
+                        if _need_clean_remote(entry):
+                            total += 1
+                            try:
+                                await client.delete(entry.path)
+                                succ += 1
+                                signal.show_log_text(f" 🗑 Clean remote: {entry.path}")
+                            except Exception as e:
+                                fail += 1
+                                signal.show_log_text(f" 🗑 Clean remote error ({entry.path}): {e}")
+                await clean_remote_empty_folders(
+                    client, path_setting.movie_path, path_setting.ignore_dirs, FileMode.Default
+                )
     except Exception:
         signal.show_traceback_log(traceback.format_exc())
         signal.show_log_text(traceback.format_exc())
@@ -315,6 +454,8 @@ def _compute_remote_output_paths(
     remote_old_dir: PurePosixPath,
     remote_success_folder: PurePosixPath,
     file_ex: str,
+    *,
+    force_move: bool = False,
 ) -> tuple[
     PurePosixPath,
     PurePosixPath,
@@ -325,15 +466,15 @@ def _compute_remote_output_paths(
     PurePosixPath,
 ]:
     """复用核心 _get_folder_path 与 _generate_file_name 计算远程 POSIX 输出路径。"""
-    # 临时将 file_info.file_path 设为基于 POSIX 结构的路径用于模板渲染，不改变外部对象
     orig_fp = file_info.file_path
     orig_soft_link = manager.config.soft_link
+    orig_success_move = manager.config.success_file_move
     try:
-        # WebDAV 协议不支持软/硬链接，按普通整理模式计算目标路径
         if orig_soft_link != 0:
             manager.config.soft_link = 0
+        if force_move:
+            manager.config.success_file_move = True
 
-        # 构造不含盘符前缀的相对虚拟路径供 _get_folder_path 计算
         fake_root = Path("__webdav_root__")
         fake_success = fake_root / remote_success_folder.as_posix().lstrip("/")
         fake_old_dir = fake_root / remote_old_dir.as_posix().lstrip("/")
@@ -350,6 +491,7 @@ def _compute_remote_output_paths(
     finally:
         file_info.file_path = orig_fp
         manager.config.soft_link = orig_soft_link
+        manager.config.success_file_move = orig_success_move
 
     file_new_name = naming_rule + file_ex.lower()
     nfo_new_name = naming_rule + ".nfo"
@@ -377,20 +519,14 @@ def _compute_remote_output_paths(
 
 
 class WebDavScraper:
-    """MDCx 原生 WebDAV 完整远程刮削引擎。
-
-    架构原则：
-    1. 扫描/清理：通过 WebDAV PROPFIND / DELETE 直接操作远端目录；
-    2. 视频分辨率检测：通过 HTTP Range 直接读取文件头（不下载大视频）；
-    3. 封面/剧照/水印/NFO/预告片：在每任务独立的本地临时沙盒内复用 MDCx 全部核心能力生成，再并发 PUT 上传至 NAS；
-    4. 视频文件与同目录字幕/种子/BIF 整理：全部使用原生 WebDAV 服务端 MOVE，零客户端视频流量！
-    """
+    """MDCx 原生 WebDAV 完整远程刮削引擎（支持多目录聚合扫描 + 刮削完成后彻底清空源目录）。"""
 
     def __init__(self, crawler_provider: CrawlerProviderProtocol):
         self.crawler_provider = crawler_provider
         self._clients: dict[str, WebDavClient] = {}
         self._entry_sizes: dict[WebDavUri, int | None] = {}
         self._dir_entries_cache: dict[tuple[str, PurePosixPath], list[RemoteEntry]] = {}
+        self._source_root_by_file: dict[WebDavUri, WebDavUri] = {}
         self._softlink_warned = False
 
     def _get_client(self, profile_id: str) -> WebDavClient:
@@ -419,42 +555,39 @@ class WebDavScraper:
     def _invalidate_dir_cache(self, profile_id: str, remote_dir: PurePosixPath) -> None:
         self._dir_entries_cache.pop((profile_id, remote_dir), None)
 
-    async def _discover_remote_movies(
+    async def _discover_remote_movies_in_dir(
         self,
         path_setting: RemoteMoviePathSetting,
-        file_mode: FileMode,
+        *,
+        drain_enabled: bool,
     ) -> list[WebDavUri]:
         profile_id = path_setting.profile_id
         client = self._get_client(profile_id)
-
-        if file_mode == FileMode.Single:
-            single_uri = normalize_webdav_uri(Flags.single_file_path)
-            entry = await client.stat(single_uri.remote_path)
-            if entry is None or entry.is_dir:
-                signal.show_log_text(f" 🔴 Remote WebDAV movie file does not exist: {single_uri}")
-                return []
-            self._entry_sizes[single_uri] = entry.size
-            signal.show_log_text(f" 🌐 Remote WebDAV file: {single_uri}")
-            if Flags.appoint_url:
-                signal.show_log_text(" 🌐 File url: " + Flags.appoint_url)
-            return [single_uri]
-
         start_time = time.time()
         movie_path = path_setting.movie_path
+        source_root_uri = format_webdav_uri(profile_id, movie_path)
+
         root_entry = await client.stat(movie_path)
         if root_entry is None or not root_entry.is_dir:
-            signal.show_log_text(f"\n 🔴 Remote WebDAV folder does not exist: webdav://{profile_id}{movie_path}")
+            signal.show_log_text(f"\n 🔴 Remote WebDAV folder does not exist: {source_root_uri}")
             return []
 
-        signal.show_log_text(f" 🌐 Remote WebDAV path: webdav://{profile_id}{movie_path}")
+        signal.show_log_text(f" 🌐 Remote WebDAV path: {source_root_uri}")
         signal.show_log_text(" 🔎 Searching remote videos via WebDAV PROPFIND, please wait...")
-        signal.set_label_file_path.emit(f"正在扫描 WebDAV 远程目录...\n webdav://{profile_id}{movie_path}")
+        signal.set_label_file_path.emit(f"正在扫描 WebDAV 远程目录...\n {source_root_uri}")
 
+        # 输出目录始终受保护排除，即使勾选了 NoEscape.FOLDER 也绝不回扫输出目录
+        protected_outputs = {
+            d
+            for d in (path_setting.success_folder, path_setting.failed_folder)
+            if d != movie_path and _is_same_or_descendant(d, movie_path)
+        }
         ignore_dirs = (
-            set()
+            protected_outputs
             if (NoEscape.FOLDER in manager.config.no_escape or manager.config.main_mode in (3, 4))
-            else set(path_setting.ignore_dirs)
+            else (set(path_setting.ignore_dirs) | protected_outputs)
         )
+
         skip_markers = {"skip", ".skip", ".ignore"}
         media_exts = {ext.lower() for ext in manager.config.media_type}
         not_skip_success = NoEscape.SKIP_SUCCESS_FILE not in manager.config.no_escape
@@ -465,7 +598,7 @@ class WebDavScraper:
         skip_subtrees: list[PurePosixPath] = []
 
         async for current, dirs, files in client.walk(movie_path, ignore_dirs=ignore_dirs):
-            if any(current == st or str(current).startswith(str(st) + "/") for st in skip_subtrees):
+            if any(_is_same_or_descendant(current, st) for st in skip_subtrees):
                 continue
             self._dir_entries_cache[(profile_id, current)] = dirs + files
             names = {f.name for f in files}
@@ -492,16 +625,17 @@ class WebDavScraper:
                 if ext.lower() in media_exts:
                     uri = format_webdav_uri(profile_id, entry.path)
                     self._entry_sizes[uri] = entry.size
-                    if not_skip_success or str(uri) not in success_str_set:
+                    self._source_root_by_file[uri] = source_root_uri
+                    # 清空源目录模式启用时，不允许把匹配成功历史的源视频留在原地，直接进入流程（或转入失败目录）
+                    if not_skip_success or drain_enabled or str(uri) not in success_str_set:
                         total.append(uri)
                     else:
                         skipped_success += 1
 
         total.sort()
         signal.show_log_text(
-            f" 🎉 WebDAV scan done! Found ({len(total)}), skipped scraped ({skipped_success}) ({get_used_time(start_time)}s)"
+            f" 🎉 WebDAV scan done ({source_root_uri}): Found ({len(total)}), skipped ({skipped_success}) ({get_used_time(start_time)}s)"
         )
-        signal.show_log_text(f" 📺 Find {len(total)} remote movies")
         return total
 
     async def run(self, file_mode: FileMode, movie_list: list[Path | str] | None = None) -> None:
@@ -515,6 +649,7 @@ class WebDavScraper:
         Flags.reset()
         Flags.scrape_start_time = time.time()
         Flags.file_mode = file_mode
+        drain_enabled = bool(manager.config.drain_source_dir) and file_mode == FileMode.Default
 
         signal.show_scrape_info("🌐 正在执行 WebDAV 远程刮削...")
         signal.set_main_info()
@@ -527,23 +662,68 @@ class WebDavScraper:
         if manager.config.soft_link != 0 and not self._softlink_warned:
             self._softlink_warned = True
             signal.show_log_text(" 💡 WebDAV 协议不支持软/硬链接，远程刮削将自动采用 NAS 服务端原位 MOVE 整理。")
+        if drain_enabled:
+            signal.show_log_text(
+                f" 🧹 已启用「刮削后清空源目录」模式（杂文件策略: {manager.config.drain_leftover_action.value}），"
+                "刮削完成后源目录将不留任何文件（保留入口空目录）。"
+            )
 
         if file_mode == FileMode.Single:
             signal.show_log_text("🍯 🍯 🍯 NOTE: 当前是 WebDAV 远程单文件刮削模式！")
         elif file_mode == FileMode.Again:
             signal.show_log_text(f"🍯 🍯 🍯 NOTE: 开始 WebDAV 远程重新刮削！文件数量（{len(movie_list or [])}）")
 
+        source_settings: list[RemoteMoviePathSetting] = []
         remote_list: list[WebDavUri] = []
+
         if movie_list:
             remote_list = [normalize_webdav_uri(p) for p in movie_list if is_webdav_uri(p)]
             signal.show_log_text("\n ⏰ Start time: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()))
             first_uri = remote_list[0] if remote_list else None
-            path_setting = resolve_remote_movie_paths(manager.config.media_path, first_uri)
-        else:
-            single_uri = normalize_webdav_uri(Flags.single_file_path) if file_mode == FileMode.Single else None
-            path_setting = resolve_remote_movie_paths(manager.config.media_path, single_uri)
+            configured_wd = [p for p in manager.config.get_media_paths() if is_webdav_uri(p)]
+            base_uri = configured_wd[0] if configured_wd else (first_uri.parent if first_uri else "")
+            if base_uri:
+                source_settings.append(resolve_remote_movie_paths(base_uri, first_uri))
+        elif file_mode == FileMode.Single:
+            single_uri = normalize_webdav_uri(Flags.single_file_path)
+            configured_wd = [p for p in manager.config.get_media_paths() if is_webdav_uri(p)]
+            base_uri = configured_wd[0] if configured_wd else str(single_uri.parent)
+            setting = resolve_remote_movie_paths(base_uri, single_uri)
+            source_settings.append(setting)
             signal.show_log_text("\n ⏰ Start time: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()))
-            remote_list = await self._discover_remote_movies(path_setting, file_mode)
+            client = self._get_client(single_uri.profile_id)
+            entry = await client.stat(single_uri.remote_path)
+            if entry is None or entry.is_dir:
+                signal.show_log_text(f" 🔴 Remote WebDAV movie file does not exist: {single_uri}")
+            else:
+                self._entry_sizes[single_uri] = entry.size
+                self._source_root_by_file[single_uri] = format_webdav_uri(setting.profile_id, setting.movie_path)
+                signal.show_log_text(f" 🌐 Remote WebDAV file: {single_uri}")
+                if Flags.appoint_url:
+                    signal.show_log_text(" 🌐 File url: " + Flags.appoint_url)
+                remote_list = [single_uri]
+        else:
+            configured_wd = [normalize_webdav_uri(p) for p in manager.config.get_media_paths() if is_webdav_uri(p)]
+            signal.show_log_text("\n ⏰ Start time: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()))
+            signal.show_log_text(f" 📂 本轮待刮削 WebDAV 目录共 {len(configured_wd)} 个：")
+            for idx, wd_dir in enumerate(configured_wd, 1):
+                signal.show_log_text(f"    {idx}. {wd_dir}")
+
+            seen_files: set[WebDavUri] = set()
+            for wd_dir in configured_wd:
+                try:
+                    setting = resolve_remote_movie_paths(wd_dir)
+                except ValueError as e:
+                    signal.show_log_text(f" 🔴 目录配置校验失败: {e}")
+                    signal.reset_buttons_status.emit()
+                    return
+                source_settings.append(setting)
+                found = await self._discover_remote_movies_in_dir(setting, drain_enabled=drain_enabled)
+                for f_uri in found:
+                    if f_uri not in seen_files:
+                        seen_files.add(f_uri)
+                        remote_list.append(f_uri)
+            signal.show_log_text(f" 📺 Find {len(remote_list)} remote movies in total")
 
         Flags.remain_list = list(remote_list)  # type: ignore[assignment]
         Flags.can_save_remain = True
@@ -559,14 +739,16 @@ class WebDavScraper:
             else:
                 if task_count < thread_number:
                     thread_number = task_count
-                signal.show_log_text(f" 🕷 开启 WebDAV 异步并发刮削，并发数（{thread_number}），线程延时（{thread_time}）秒...")
+                signal.show_log_text(
+                    f" 🕷 开启 WebDAV 异步并发刮削，并发数（{thread_number}），线程延时（{thread_time}）秒..."
+                )
 
             Flags.next_start_time = time.time()
             semaphore = asyncio.Semaphore(max(1, thread_number))
 
             async def limited_task(task: tuple[WebDavUri, int, int]) -> None:
                 async with semaphore:
-                    await self._process_one_task(task)
+                    await self._process_one_task(task, drain_enabled=drain_enabled)
 
             await asyncio.gather(*[limited_task(t) for t in task_list])
             signal.label_result.emit(f" 刮削中：0 成功：{Flags.succ_count} 失败：{Flags.fail_count}")
@@ -575,9 +757,14 @@ class WebDavScraper:
                 return
 
         signal.show_log_text("=" * 80)
-        if file_mode == FileMode.Default:
-            client = self._get_client(path_setting.profile_id)
-            await clean_remote_empty_folders(client, path_setting.movie_path, path_setting.ignore_dirs, file_mode)
+        if file_mode == FileMode.Default and not signal.stop:
+            multi_source = len(source_settings) > 1
+            for setting in source_settings:
+                client = self._get_client(setting.profile_id)
+                if drain_enabled:
+                    await drain_remote_source_dir(client, setting, multi_source=multi_source)
+                else:
+                    await clean_remote_empty_folders(client, setting.movie_path, setting.ignore_dirs, file_mode)
 
         end_time = time.time()
         used_time = str(round(end_time - Flags.start_time, 2))
@@ -612,7 +799,9 @@ class WebDavScraper:
     def _check_stop(self, show_name: str) -> None:
         if signal.stop:
             Flags.now_kill += 1
-            signal.show_log_text(f" 🕷 {get_current_time()} 已停止 WebDAV 刮削：{Flags.now_kill}/{Flags.total_kills} {show_name}")
+            signal.show_log_text(
+                f" 🕷 {get_current_time()} 已停止 WebDAV 刮削：{Flags.now_kill}/{Flags.total_kills} {show_name}"
+            )
             raise StopRemoteScrape("手动停止刮削")
 
     async def _move_remote_to_failed(
@@ -622,12 +811,16 @@ class WebDavScraper:
         remote_failed_folder: PurePosixPath,
         remote_video_path: PurePosixPath,
         remote_old_dir: PurePosixPath,
+        *,
+        force_move: bool = False,
     ) -> WebDavUri:
         main_mode = manager.config.main_mode
-        if main_mode in (3, 4) or not manager.config.failed_file_move:
+        if not force_move and (main_mode in (3, 4) or not manager.config.failed_file_move):
             return format_webdav_uri(profile_id, remote_video_path)
 
         try:
+            if not await client.exists(remote_video_path):
+                return format_webdav_uri(profile_id, remote_video_path)
             await client.makedirs(remote_failed_folder)
             dst = remote_failed_folder / remote_video_path.name
             while dst != remote_video_path and await client.exists(dst):
@@ -637,7 +830,12 @@ class WebDavScraper:
             self._invalidate_dir_cache(profile_id, remote_failed_folder)
             LogBuffer.log().write(f"\n 🔴 Move remote file to failed folder: {dst}")
 
-            # 同步移动同名字幕
+            # 同步移动预告片与同名字幕
+            trailer_old_1 = remote_old_dir / (remote_video_path.stem + "-trailer.mp4")
+            trailer_new = remote_failed_folder / (dst.stem + "-trailer.mp4")
+            if trailer_old_1 != trailer_new and await client.exists(trailer_old_1) and not await client.exists(trailer_new):
+                await client.move(trailer_old_1, trailer_new)
+
             sub_types = [".chs" + i for i in manager.config.sub_type if ".chs" not in i] + list(manager.config.sub_type)
             for sub in sub_types:
                 sub_old = remote_old_dir / (remote_video_path.stem + sub)
@@ -649,7 +847,7 @@ class WebDavScraper:
             LogBuffer.log().write(f"\n 🔴 Failed to move remote file to failed folder: {e}")
             return format_webdav_uri(profile_id, remote_video_path)
 
-    async def _process_one_task(self, task: tuple[WebDavUri, int, int]) -> None:
+    async def _process_one_task(self, task: tuple[WebDavUri, int, int], *, drain_enabled: bool = False) -> None:
         remote_uri, _, count_all = task
         Flags.counting_order += 1
         count = Flags.counting_order
@@ -675,7 +873,9 @@ class WebDavScraper:
 
         remain_time = int(Flags.next_start_time - time.time())
         if remain_time > 0:
-            signal.show_log_text(f" ⏱ {get_current_time()}（{remain_time}）秒后开始远程刮削：{count}/{count_all} {show_name}")
+            signal.show_log_text(
+                f" ⏱ {get_current_time()}（{remain_time}）秒后开始远程刮削：{count}/{count_all} {show_name}"
+            )
             for _ in range(remain_time):
                 self._check_stop(show_name)
                 await asyncio.sleep(1)
@@ -688,11 +888,16 @@ class WebDavScraper:
         remote_video_path = remote_uri.remote_path
         remote_old_dir = remote_video_path.parent
         client = self._get_client(profile_id)
-        path_setting = resolve_remote_movie_paths(manager.config.media_path, remote_uri)
+        source_root_uri = self._source_root_by_file.get(remote_uri) or (
+            manager.config.get_media_paths()[0] if manager.config.get_media_paths() else str(remote_uri.parent)
+        )
+        path_setting = resolve_remote_movie_paths(source_root_uri, remote_uri)
 
         progress_value = Flags.scrape_started / count_all * 100
         signal.exec_set_processbar.emit(int(progress_value))
-        signal.set_label_file_path.emit(f"正在远程刮削：{Flags.scrape_started}/{count_all} {progress_value:.2f}%\n {remote_uri}")
+        signal.set_label_file_path.emit(
+            f"正在远程刮削：{Flags.scrape_started}/{count_all} {progress_value:.2f}%\n {remote_uri}"
+        )
         signal.label_result.emit(
             f" 刮削中：{Flags.scrape_started - Flags.succ_count - Flags.fail_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}"
         )
@@ -702,7 +907,12 @@ class WebDavScraper:
         other: OtherInfo | None = None
         try:
             file_info, json_data, other = await self._process_one_remote_file(
-                client, remote_uri, path_setting, file_mode, start_time
+                client,
+                remote_uri,
+                path_setting,
+                file_mode,
+                start_time,
+                force_move=drain_enabled,
             )
             if file_info and json_data and other:
                 number = json_data.number if manager.config.main_mode == 4 else file_info.number
@@ -741,7 +951,12 @@ class WebDavScraper:
                 if err := LogBuffer.error().get():
                     LogBuffer.log().write(f"\n 🔴 [Failed] Reason: {err}")
                 fail_uri = await self._move_remote_to_failed(
-                    client, profile_id, path_setting.failed_folder, remote_video_path, remote_old_dir
+                    client,
+                    profile_id,
+                    path_setting.failed_folder,
+                    remote_video_path,
+                    remote_old_dir,
+                    force_move=drain_enabled,
                 )
                 Flags.failed_list.append((fail_uri, LogBuffer.error().get()))  # type: ignore[arg-type]
                 info_str = f"{'🔴 ' + str(Flags.fail_count) + '.':<3} {fail_uri}\n    所在目录: {fail_uri.parent}\n    失败原因: {LogBuffer.error().get()}\n"
@@ -771,7 +986,6 @@ class WebDavScraper:
         except Exception:
             pass
 
-        # 间歇刮削
         try:
             if manager.config.main_mode != 4 and Switch.REST_SCRAPE in manager.config.switch_on:
                 done_n = Flags.scrape_done
@@ -806,6 +1020,8 @@ class WebDavScraper:
         path_setting: RemoteMoviePathSetting,
         file_mode: FileMode,
         start_time: float,
+        *,
+        force_move: bool = False,
     ) -> tuple[FileInfo | None, CrawlersResult | None, OtherInfo | None]:
         profile_id = remote_uri.profile_id
         remote_video_path = remote_uri.remote_path
@@ -833,7 +1049,6 @@ class WebDavScraper:
         # 2. 创建单任务隔离沙盒（仅暂存 KB 级 NFO/封面/剧照/字幕占位，绝不下载大视频）
         with tempfile.TemporaryDirectory(prefix="mdcx_wd_") as tmp_root_str:
             tmp_root = Path(tmp_root_str)
-            # 保留相对父目录名以支持基于目录名的无码/国产/中字检测
             rel_parts = [p for p in remote_old_dir.parts[1:] if p and p not in (".", "..")]
             safe_rel_parts = [re.sub(r'[<>:"|?*]', "_", seg) for seg in rel_parts[-4:]]
             stage_old_dir = tmp_root / "src"
@@ -843,7 +1058,6 @@ class WebDavScraper:
             stage_video_path = stage_old_dir / remote_video_path.name
             stage_video_path.touch()
 
-            # 获取同目录文件清单，创建字幕占位并按需下载旧 NFO
             old_entries = await self._list_remote_dir_cached(profile_id, remote_old_dir)
             old_file_map = {e.name: e for e in old_entries if not e.is_dir}
 
@@ -860,9 +1074,7 @@ class WebDavScraper:
                 except Exception:
                     pass
 
-            # 复用 get_file_info_v2 提取番号/分集/字幕/马赛克特征
             file_info = await get_file_info_v2(stage_video_path, copy_sub=False)
-            # 补齐单条重刮（Again）指定番号/URL
             again_entry = Flags.new_again_dic.get(remote_uri) or Flags.new_again_dic.get(str(remote_uri))  # type: ignore[arg-type]
             if file_mode == FileMode.Again and again_entry:
                 temp_number, temp_url, temp_website = again_entry
@@ -901,7 +1113,7 @@ class WebDavScraper:
                     is_nfo_existed = True
                     res = nfo_data
                     movie_number = nfo_data.number
-                    if "has_nfo_update" not in read_mode:
+                    if "has_nfo_update" not in read_mode and not force_move:
                         show_result(res, start_time)
                         show_movie_info(file_info, nfo_data)
                         LogBuffer.log().write(f"\n 🙉 [Movie] {remote_uri}")
@@ -912,7 +1124,6 @@ class WebDavScraper:
                 elif "no_nfo_scrape" not in read_mode:
                     return file_info, None, None
 
-            # 决定是否写入 NFO
             update_nfo = True
             if manager.config.main_mode == 2 and Switch.SORT_DEL in manager.config.switch_on:
                 update_nfo = False
@@ -951,7 +1162,7 @@ class WebDavScraper:
 
             show_result(res, start_time)
 
-            # 5. 字段清洗与翻译（完全复用核心逻辑）
+            # 5. 字段清洗与翻译
             if not pre_data and update_nfo:
                 deal_some_field(res)
                 replace_special_word(res)
@@ -976,21 +1187,26 @@ class WebDavScraper:
                 remote_poster_final,
                 remote_thumb_final,
                 remote_fanart_final,
-            ) = _compute_remote_output_paths(file_info, res, remote_old_dir, path_setting.success_folder, file_ex)
+            ) = _compute_remote_output_paths(
+                file_info,
+                res,
+                remote_old_dir,
+                path_setting.success_folder,
+                file_ex,
+                force_move=force_move,
+            )
 
             remote_file_new_uri = format_webdav_uri(profile_id, remote_file_new)
             remote_folder_new_uri = format_webdav_uri(profile_id, remote_folder_new)
 
-            # 查重检测
             done_list = Flags.file_new_path_dic.get(remote_file_new_uri)  # type: ignore[arg-type]
             if not done_list:
                 Flags.file_new_path_dic[remote_file_new_uri] = [remote_uri]  # type: ignore[index,list-item]
             else:
                 done_list.append(remote_uri)  # type: ignore[arg-type]
-                LogBuffer.error().write("存在重复的远程目标路径，已跳过：\n    🍁 " + "\n    🍁 ".join(map(str, done_list)))
+                LogBuffer.error().write("存在重复的远程目标路径，已转入失败处理：\n    🍁 " + "\n    🍁 ".join(map(str, done_list)))
                 return file_info, None, None
 
-            # 检查目标路径冲突（非原位覆盖）
             same_file_target = remote_file_new == remote_video_path
             if not same_file_target and await client.exists(remote_file_new):
                 LogBuffer.error().write(f"远程成功文件夹已存在同名文件: {remote_file_new}")
@@ -998,7 +1214,7 @@ class WebDavScraper:
 
             other = OtherInfo.empty()
 
-            # 8. 视频整理模式（Mode 2）：仅服务端 MOVE 移动/重命名视频
+            # 8. 视频整理模式（Mode 2）
             if manager.config.main_mode == 2:
                 if not same_file_target:
                     await client.move(remote_video_path, remote_file_new)
@@ -1018,7 +1234,6 @@ class WebDavScraper:
             stage_thumb = stage_out_dir / remote_thumb_final.name
             stage_fanart = stage_out_dir / remote_fanart_final.name
 
-            # 探测远端目标目录已有文件（支持 keep_files 保留不覆盖）
             remote_new_entries = await self._list_remote_dir_cached(profile_id, remote_folder_new)
             remote_new_names = {e.name for e in remote_new_entries}
             keep_files = manager.config.keep_files
@@ -1046,7 +1261,6 @@ class WebDavScraper:
                 except Exception:
                     pass
 
-            # 为当前临时沙盒初始化独立的 file_done_dic，避免跨临时目录引用失效文件
             Flags.file_done_dic[res.number] = FileDoneDict(
                 poster=None,
                 thumb=None,
@@ -1096,13 +1310,12 @@ class WebDavScraper:
                     await asyncio.gather(*[_do_upload(lf, rp) for lf, rp in files_to_upload])
                     LogBuffer.log().write(f"\n ☁️ Uploaded {len(files_to_upload)} metadata/artwork files to WebDAV!")
             finally:
-                # 清理指向临时目录的缓存指针
                 Flags.file_done_dic.pop(res.number, None)
 
-            # 11. 服务端原位 MOVE 移动关联字幕 / 种子 / BIF / 其他关联文件
+            # 11. 服务端原位 MOVE 移动关联字幕 / 种子 / BIF / 旧 NFO 清理
+            do_move = force_move or manager.config.success_file_move or manager.config.success_file_rename
             need_move_sidecars = remote_folder_new != remote_old_dir or naming_rule != file_name
-            if need_move_sidecars and (manager.config.success_file_move or manager.config.success_file_rename):
-                # 字幕
+            if need_move_sidecars and do_move:
                 if file_info.has_sub:
                     for sub in sub_list:
                         sub_old = remote_old_dir / (file_name + sub)
@@ -1119,7 +1332,6 @@ class WebDavScraper:
                             except Exception as e:
                                 LogBuffer.log().write(f"\n 🔴 Remote Sub move failed: {e}")
 
-                # .torrent 与 .bif
                 for old_extra, new_extra in (
                     (file_name + ".torrent", naming_rule + ".torrent"),
                     (movie_number + ".torrent", movie_number + ".torrent"),
@@ -1133,8 +1345,15 @@ class WebDavScraper:
                         except Exception:
                             pass
 
+                # 若旧源目录存在同名旧 .nfo 且新目录已写入新 .nfo，删除旧 .nfo 避免误当杂文件移到失败目录
+                if old_nfo_name in old_file_map and remote_old_dir != remote_folder_new:
+                    try:
+                        await client.delete(old_file_map[old_nfo_name].path)
+                    except Exception:
+                        pass
+
             # 12. 服务端原位 MOVE 移动/重命名主视频文件（零视频上下行流量！）
-            if not same_file_target and (manager.config.success_file_move or manager.config.success_file_rename):
+            if not same_file_target and do_move:
                 try:
                     await client.move(remote_video_path, remote_file_new)
                     LogBuffer.log().write(f"\n 🍀 Remote Movie moved! \n 🌐 [Movie] {remote_file_new_uri}")
@@ -1152,7 +1371,6 @@ class WebDavScraper:
             file_info.file_path = remote_file_new_uri  # type: ignore[assignment]
             file_info.folder_path = remote_folder_new_uri  # type: ignore[assignment]
 
-            # 填充规范 WebDAV 图片 URI 供前端 InspectorDrawer 按需预览
             other.poster_path = (
                 format_webdav_uri(profile_id, remote_poster_final)  # type: ignore[assignment]
                 if (stage_poster.is_file() or remote_poster_final.name in kept_remote_names)
@@ -1164,7 +1382,7 @@ class WebDavScraper:
             other.thumb_path = (
                 format_webdav_uri(profile_id, remote_thumb_final)  # type: ignore[assignment]
                 if has_thumb
-                else (format_webdav_uri(profile_id, remote_fanart_final) if has_fanart else None)  # type: ignore[assignment]
+                else (format_webdav_uri(profile_id, remote_fanart_final) if has_fanart else None)
             )
 
             await save_success_list(remote_uri, remote_file_new_uri)  # type: ignore[arg-type]

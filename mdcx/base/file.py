@@ -213,8 +213,9 @@ async def check_and_clean_files() -> None:
     from ..storage.remote_scraper import check_and_clean_remote_files
     from ..storage.uri import is_webdav_uri
 
-    if is_webdav_uri(manager.config.media_path):
-        await check_and_clean_remote_files(manager.config.media_path)
+    webdav_dirs = [p for p in manager.config.get_media_paths() if is_webdav_uri(p)]
+    if webdav_dirs:
+        await check_and_clean_remote_files(webdav_dirs)
         return
     signal.change_buttons_status.emit()
     start_time = time.time()

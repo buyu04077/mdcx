@@ -20,7 +20,7 @@ class ConfigListResponse(BaseModel):
 @router.get("/list", operation_id="listConfigs", summary="列出所有配置文件")
 async def list_configs() -> ConfigListResponse:
     """列出数据目录下所有可用的 JSON 配置文件以及当前激活项"""
-    configs = sorted(p.stem for p in manager.data_folder.glob("*.json") if p.is_file())
+    configs = sorted(p.stem for p in manager.data_folder.glob("*.json") if p.is_file() and p.stem != "webdav_profiles")
     current = Path(manager.file).stem
     if current and current not in configs:
         configs.insert(0, current)
@@ -35,6 +35,13 @@ async def get_config() -> Config:
 
 @router.put("/", operation_id="updateConfig", summary="更新配置")
 async def update_config(new_config: Config) -> Config:
+    from .files import _validate_scrape_dir_relations
+
+    _validate_scrape_dir_relations(
+        new_config.get_media_paths(),
+        new_config.success_output_folder,
+        new_config.failed_output_folder,
+    )
     manager.config = new_config
     manager.save()
     return manager.config

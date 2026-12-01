@@ -532,3 +532,12 @@ class Language(Enum):
     ZH_TW = "zh_tw"
     JP = "jp"
     EN = "en"
+
+
+class DrainLeftoverAction(Enum):
+    MOVE_TO_FAILED = "move_to_failed"
+    DELETE = "delete"
+
+    @classmethod
+    def names(cls):
+        return ["移入失败目录保留（安全，零误删）", "直接删除非视频杂文件"]

@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from mdcx.config.enums import DrainLeftoverAction
 from mdcx.config.manager import manager
 from mdcx.server.signals import signal as server_signal
 from mdcx.storage import (
@@ -22,6 +23,7 @@ from mdcx.storage import (
     format_webdav_uri,
     is_webdav_uri,
     join_remote_path,
+    normalize_webdav_uri,
     parse_webdav_uri,
     webdav_registry,
 )
@@ -69,6 +71,11 @@ class StorageRootsResponse(BaseModel):
     webdav_roots: list[StorageRootItem]
     webdav_profiles: list[WebDavProfilePublic]
     current_media_path: str
+    current_media_paths: list[str]
+    current_success_folder: str
+    current_failed_folder: str
+    drain_source_dir: bool
+    drain_leftover_action: str
 
 
 class MkdirBody(BaseModel):
@@ -113,6 +120,25 @@ class SetMediaPathBody(BaseModel):
     path: str = Field(..., min_length=1, description="新的待刮削目录路径（本地或 webdav://）")
 
 
+class UpdateScrapeDirsBody(BaseModel):
+    media_paths: list[str] | None = Field(default=None, description="全量替换待刮削目录列表（支持多选）")
+    add_media_paths: list[str] | None = Field(default=None, description="追加一个或多个待刮削目录")
+    remove_media_paths: list[str] | None = Field(default=None, description="移除一个或多个待刮削目录")
+    success_output_folder: str | None = Field(default=None, description="整理成功目录（单选）")
+    failed_output_folder: str | None = Field(default=None, description="整理失败目录（单选）")
+    drain_source_dir: bool | None = Field(default=None, description="刮削完成后是否清空源目录")
+    drain_leftover_action: DrainLeftoverAction | None = Field(default=None, description="源目录残留杂文件处理策略")
+
+
+class ScrapeDirsResponse(BaseModel):
+    message: str
+    media_paths: list[str]
+    success_output_folder: str
+    failed_output_folder: str
+    drain_source_dir: bool
+    drain_leftover_action: str
+
+
 def _validate_single_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned or cleaned in (".", "..") or "/" in cleaned or "\\" in cleaned:
@@ -122,12 +148,13 @@ def _validate_single_name(name: str) -> str:
 
 def get_allowed_media_dirs() -> list[Path]:
     dirs: list[Path] = list(SAFE_DIRS)
-    for raw in (
-        manager.config.media_path,
+    raw_candidates = [
+        *manager.config.get_media_paths(),
         manager.config.success_output_folder,
         manager.config.failed_output_folder,
         manager.config.softlink_path,
-    ):
+    ]
+    for raw in raw_candidates:
         if raw and not is_webdav_uri(raw):
             p = Path(raw)
             if not p.is_absolute():
@@ -189,6 +216,11 @@ async def list_storage_roots() -> StorageRootsResponse:
         webdav_roots=webdav_roots,
         webdav_profiles=profiles,
         current_media_path=manager.config.media_path,
+        current_media_paths=manager.config.get_media_paths(),
+        current_success_folder=manager.config.success_output_folder,
+        current_failed_folder=manager.config.failed_output_folder,
+        drain_source_dir=manager.config.drain_source_dir,
+        drain_leftover_action=manager.config.drain_leftover_action.value,
     )
 
 
@@ -584,27 +616,146 @@ async def upload_file(
     return {"message": f"已上传 {safe_name} ({size} bytes)", "path": dst.as_posix(), "size": size}
 
 
-@router.post("/set-media-path", summary="将指定本地或 WebDAV 目录设为当前待刮削媒体目录", operation_id="setMediaPath")
-async def set_media_path(body: SetMediaPathBody):
-    raw = body.path.strip()
-    if is_webdav_uri(raw):
+async def _validate_and_normalize_dir(raw: str, *, allow_nonexistent_output: bool = False) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="目录路径不能为空")
+    if is_webdav_uri(cleaned):
         try:
-            profile_id, remote_path = parse_webdav_uri(raw)
+            profile_id, remote_path = parse_webdav_uri(cleaned)
             async with webdav_registry.create_client(profile_id) as client:
                 st = await client.stat(remote_path)
-                if st is None or not st.is_dir:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="指定的 WebDAV 目录不存在")
-            canonical = str(format_webdav_uri(profile_id, remote_path))
+                if st is None:
+                    if not allow_nonexistent_output:
+                        raise HTTPException(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            detail=f"指定的 WebDAV 目录不存在: {cleaned}",
+                        )
+                elif not st.is_dir:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"指定路径不是目录: {cleaned}")
+            return str(format_webdav_uri(profile_id, remote_path))
         except HTTPException:
             raise
         except Exception as e:
             raise _handle_webdav_exception(e)
-    else:
-        target = _resolve_safe_local(raw, strict=True)
-        if not target.is_dir():
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="指定路径不是有效目录")
-        canonical = target.as_posix()
 
+    # 兼容相对输出目录名（如 JAV_output / failed）
+    p = Path(cleaned)
+    if allow_nonexistent_output and not p.is_absolute():
+        return cleaned
+    target = _resolve_safe_local(cleaned, strict=not allow_nonexistent_output)
+    if target.exists() and not target.is_dir():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"指定路径不是有效目录: {cleaned}")
+    return target.as_posix()
+
+
+def _validate_scrape_dir_relations(media_paths: list[str], success_folder: str, failed_folder: str) -> None:
+    def _norm_key(p: str) -> str:
+        if is_webdav_uri(p):
+            return str(normalize_webdav_uri(p)).rstrip("/")
+        return p.replace("\\", "/").rstrip("/")
+
+    succ_key = _norm_key(success_folder) if success_folder else ""
+    fail_key = _norm_key(failed_folder) if failed_folder else ""
+    if succ_key and fail_key and succ_key == fail_key:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="整理成功目录与整理失败目录不能是同一个目录。")
+
+    wd_profiles = {parse_webdav_uri(p)[0] for p in media_paths if is_webdav_uri(p)}
+    for mp in media_paths:
+        mk = _norm_key(mp)
+        if succ_key and mk == succ_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"待刮削目录不能与整理成功目录相同: {mp}")
+        if fail_key and mk == fail_key:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"待刮削目录不能与整理失败目录相同: {mp}")
+
+    if wd_profiles:
+        if len(wd_profiles) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="多个 WebDAV 待刮削目录需位于同一个 NAS 存储源下，才能统一通过服务端零流量 MOVE 整理。",
+            )
+        src_pid = next(iter(wd_profiles))
+        if is_webdav_uri(success_folder) and parse_webdav_uri(success_folder)[0] != src_pid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="整理成功目录与待刮削目录不在同一个 WebDAV 存储源下，无法执行服务端零流量移动。",
+            )
+        if is_webdav_uri(failed_folder) and parse_webdav_uri(failed_folder)[0] != src_pid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="整理失败目录与待刮削目录不在同一个 WebDAV 存储源下，无法执行服务端零流量移动。",
+            )
+
+
+@router.put("/scrape-dirs", summary="更新多选待刮削目录、成功/失败输出目录与清空策略", operation_id="updateScrapeDirs")
+async def update_scrape_dirs(body: UpdateScrapeDirsBody) -> ScrapeDirsResponse:
+    current_paths = list(manager.config.get_media_paths())
+
+    if body.media_paths is not None:
+        next_paths: list[str] = []
+        for raw in body.media_paths:
+            norm = await _validate_and_normalize_dir(raw, allow_nonexistent_output=False)
+            if norm not in next_paths:
+                next_paths.append(norm)
+    else:
+        next_paths = current_paths
+        if body.add_media_paths:
+            for raw in body.add_media_paths:
+                norm = await _validate_and_normalize_dir(raw, allow_nonexistent_output=False)
+                if norm not in next_paths:
+                    next_paths.append(norm)
+        if body.remove_media_paths:
+            remove_keys = {
+                str(normalize_webdav_uri(r)) if is_webdav_uri(r) else r.replace("\\", "/").rstrip("/")
+                for r in body.remove_media_paths
+            }
+            next_paths = [
+                p
+                for p in next_paths
+                if (str(normalize_webdav_uri(p)) if is_webdav_uri(p) else p.replace("\\", "/").rstrip("/")) not in remove_keys
+            ]
+
+    next_success = (
+        await _validate_and_normalize_dir(body.success_output_folder, allow_nonexistent_output=True)
+        if body.success_output_folder is not None
+        else manager.config.success_output_folder
+    )
+    next_failed = (
+        await _validate_and_normalize_dir(body.failed_output_folder, allow_nonexistent_output=True)
+        if body.failed_output_folder is not None
+        else manager.config.failed_output_folder
+    )
+
+    _validate_scrape_dir_relations(next_paths, next_success, next_failed)
+
+    manager.config.media_paths = next_paths
+    if next_paths:
+        manager.config.media_path = next_paths[0]
+    manager.config.success_output_folder = next_success
+    manager.config.failed_output_folder = next_failed
+    if body.drain_source_dir is not None:
+        manager.config.drain_source_dir = body.drain_source_dir
+    if body.drain_leftover_action is not None:
+        manager.config.drain_leftover_action = body.drain_leftover_action
+
+    manager.save()
+    server_signal.show_log_text(
+        f"📂 已更新目录配置：待刮削 {len(next_paths)} 个，成功 -> {next_success}，失败 -> {next_failed}"
+    )
+    return ScrapeDirsResponse(
+        message=f"目录配置已保存（待刮削目录 {len(next_paths)} 个）",
+        media_paths=next_paths,
+        success_output_folder=next_success,
+        failed_output_folder=next_failed,
+        drain_source_dir=manager.config.drain_source_dir,
+        drain_leftover_action=manager.config.drain_leftover_action.value,
+    )
+
+
+@router.post("/set-media-path", summary="将指定本地或 WebDAV 目录设为当前待刮削媒体目录", operation_id="setMediaPath")
+async def set_media_path(body: SetMediaPathBody):
+    canonical = await _validate_and_normalize_dir(body.path, allow_nonexistent_output=False)
+    manager.config.media_paths = [canonical]
     manager.config.media_path = canonical
     manager.save()
     server_signal.show_log_text(f"📂 已切换待刮削媒体目录为: {canonical}")

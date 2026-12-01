@@ -73,10 +73,15 @@ class Scraper:
         from ..storage.remote_scraper import WebDavScraper
         from ..storage.uri import is_webdav_uri
 
+        configured_paths = manager.config.get_media_paths()
         use_webdav = (
             (file_mode == FileMode.Single and is_webdav_uri(Flags.single_file_path))
             or bool(movie_list and any(is_webdav_uri(p) for p in movie_list))
-            or (not movie_list and file_mode == FileMode.Default and is_webdav_uri(manager.config.media_path))
+            or (
+                not movie_list
+                and file_mode == FileMode.Default
+                and any(is_webdav_uri(p) for p in configured_paths)
+            )
         )
         if use_webdav:
             remote_scraper = WebDavScraper(self.crawler_provider)
@@ -119,8 +124,13 @@ class Scraper:
         # 获取设置的媒体目录、失败目录、成功目录
         path_settings = get_movie_path_setting()
         movie_path = path_settings.movie_path
-        ignore_dirs = path_settings.ignore_dirs
+        ignore_dirs = list(path_settings.ignore_dirs)
+        for protected in (path_settings.success_folder, path_settings.failed_folder):
+            if protected != movie_path and protected not in ignore_dirs:
+                ignore_dirs.append(protected)
         softlink_path = path_settings.softlink_path
+
+        local_source_dirs = [Path(p) for p in manager.config.get_media_paths() if p] or [movie_path]
 
         # 获取待刮削文件列表的相关信息
         if not movie_list:
@@ -128,9 +138,21 @@ class Scraper:
                 await newtdisk_creat_symlink(
                     Switch.COPY_NETDISK_NFO in manager.config.switch_on, movie_path, softlink_path
                 )
+                local_source_dirs = [softlink_path]
                 movie_path = softlink_path
             signal.show_log_text("\n ⏰ Start time: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()))
-            movie_list = await get_movie_list(file_mode, movie_path, ignore_dirs)
+            if file_mode == FileMode.Single:
+                movie_list = await get_movie_list(file_mode, movie_path, ignore_dirs)
+            else:
+                seen_local: set[Path] = set()
+                aggregated: list[Path] = []
+                for src_dir in local_source_dirs:
+                    found_local = await get_movie_list(file_mode, src_dir, ignore_dirs)
+                    for item in found_local:
+                        if item not in seen_local:
+                            seen_local.add(item)
+                            aggregated.append(item)
+                movie_list = aggregated
         else:
             signal.show_log_text("\n ⏰ Start time: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()))
         Flags.remain_list = movie_list
@@ -173,7 +195,11 @@ class Scraper:
                 return
 
         signal.show_log_text("================================================================================")
-        await _clean_empty_fodlers(movie_path, file_mode)
+        if file_mode == FileMode.Default and not signal.stop:
+            for src_dir in local_source_dirs:
+                await _clean_empty_fodlers(src_dir, file_mode)
+        else:
+            await _clean_empty_fodlers(movie_path, file_mode)
         end_time = time.time()
         used_time = str(round((end_time - Flags.start_time), 2))
         average_time = str(round((end_time - Flags.start_time) / task_count, 2)) if task_count else used_time
