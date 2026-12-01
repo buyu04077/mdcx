@@ -24,6 +24,7 @@ import { apiStartScrape, apiStopScrape } from "@/api/studioApi";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloudIcon,
   EyeOffIcon,
   GlobeIcon,
   GridIcon,
@@ -58,6 +59,7 @@ interface NavItem {
 
 const MENU_ITEMS: readonly NavItem[] = [
   { text: "工作台", to: "/", icon: <GridIcon sx={{ fontSize: 17 }} />, shortcut: "G H" },
+  { text: "文件管理", to: "/files", icon: <CloudIcon sx={{ fontSize: 17 }} />, shortcut: "G F" },
   { text: "工具箱", to: "/tool", icon: <WrenchIcon sx={{ fontSize: 17 }} />, shortcut: "G T" },
   { text: "实时日志", to: "/logs", icon: <TerminalIcon sx={{ fontSize: 17 }} />, shortcut: "G L" },
   { text: "网络状态", to: "/network", icon: <GlobeIcon sx={{ fontSize: 17 }} />, shortcut: "G N" },

@@ -270,3 +270,63 @@ export const ArrowDownIcon = (props: SvgIconProps) => (
     <polyline points="19 12 12 19 5 12" />
   </SvgIcon>
 );
+
+export const CloudIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" />
+  </SvgIcon>
+);
+
+export const ServerIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <rect x="2" y="3" width="20" height="7" rx="2" />
+    <rect x="2" y="14" width="20" height="7" rx="2" />
+    <line x1="6" y1="6.5" x2="6.01" y2="6.5" />
+    <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
+  </SvgIcon>
+);
+
+export const UploadIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="17 8 12 3 7 8" />
+    <line x1="12" y1="3" x2="12" y2="15" />
+  </SvgIcon>
+);
+
+export const FolderPlusIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+    <line x1="12" y1="11" x2="12" y2="17" />
+    <line x1="9" y1="14" x2="15" y2="14" />
+  </SvgIcon>
+);
+
+export const MoveIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M15 3h6v6" />
+    <path d="M10 14L21 3" />
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  </SvgIcon>
+);
+
+export const FilmIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <rect x="2" y="4" width="20" height="16" rx="2" />
+    <line x1="7" y1="4" x2="7" y2="20" />
+    <line x1="17" y1="4" x2="17" y2="20" />
+    <line x1="2" y1="12" x2="22" y2="12" />
+    <line x1="2" y1="8" x2="7" y2="8" />
+    <line x1="2" y1="16" x2="7" y2="16" />
+    <line x1="17" y1="8" x2="22" y2="8" />
+    <line x1="17" y1="16" x2="22" y2="16" />
+  </SvgIcon>
+);
+
+export const ImageIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <circle cx="8.5" cy="8.5" r="1.5" />
+    <polyline points="21 15 16 10 5 21" />
+  </SvgIcon>
+);

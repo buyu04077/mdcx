@@ -37,6 +37,7 @@ import { FileBrowser } from "@/components/FileBrowser";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
 import {
   CloseIcon,
+  CloudIcon,
   DownloadIcon,
   FolderIcon,
   ListIcon,
@@ -265,8 +266,18 @@ function WorkbenchPage() {
               <Typography variant="caption" sx={{ color: "text.disabled", display: "block", mb: 0.4 }}>
                 待刮削目录
               </Typography>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <FolderIcon sx={{ fontSize: 14, color: "text.secondary" }} />
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                {activeMediaPath.startsWith("webdav://") ? (
+                  <Chip
+                    size="small"
+                    icon={<CloudIcon sx={{ fontSize: 13 }} />}
+                    label="WebDAV 远程"
+                    color="primary"
+                    sx={{ height: 22, fontSize: "0.7rem" }}
+                  />
+                ) : (
+                  <FolderIcon sx={{ fontSize: 14, color: "text.secondary" }} />
+                )}
                 <Typography variant="body2" className="mono" sx={{ fontWeight: 500 }}>
                   {activeMediaPath}
                 </Typography>
@@ -277,6 +288,14 @@ function WorkbenchPage() {
                   sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
                 >
                   浏览
+                </Button>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => navigate({ to: "/files" })}
+                  sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
+                >
+                  NAS 管理
                 </Button>
               </Box>
             </Box>

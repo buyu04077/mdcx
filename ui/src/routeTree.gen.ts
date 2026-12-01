@@ -13,6 +13,7 @@ import { Route as ToolRouteImport } from './routes/tool'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as NetworkRouteImport } from './routes/network'
 import { Route as LogsRouteImport } from './routes/logs'
+import { Route as FilesRouteImport } from './routes/files'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as IndexRouteImport } from './routes/index'
@@ -37,6 +38,11 @@ const LogsRoute = LogsRouteImport.update({
   path: '/logs',
   getParentRoute: () => rootRouteImport,
 } as any)
+const FilesRoute = FilesRouteImport.update({
+  id: '/files',
+  path: '/files',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
@@ -57,6 +63,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
+  '/files': typeof FilesRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
   '/settings': typeof SettingsRoute
@@ -66,6 +73,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
+  '/files': typeof FilesRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
   '/settings': typeof SettingsRoute
@@ -76,6 +84,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
+  '/files': typeof FilesRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
   '/settings': typeof SettingsRoute
@@ -87,17 +96,27 @@ export interface FileRouteTypes {
     | '/'
     | '/about'
     | '/auth'
+    | '/files'
     | '/logs'
     | '/network'
     | '/settings'
     | '/tool'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/about' | '/auth' | '/logs' | '/network' | '/settings' | '/tool'
+  to:
+    | '/'
+    | '/about'
+    | '/auth'
+    | '/files'
+    | '/logs'
+    | '/network'
+    | '/settings'
+    | '/tool'
   id:
     | '__root__'
     | '/'
     | '/about'
     | '/auth'
+    | '/files'
     | '/logs'
     | '/network'
     | '/settings'
@@ -108,6 +127,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
   AuthRoute: typeof AuthRoute
+  FilesRoute: typeof FilesRoute
   LogsRoute: typeof LogsRoute
   NetworkRoute: typeof NetworkRoute
   SettingsRoute: typeof SettingsRoute
@@ -144,6 +164,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LogsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/files': {
+      id: '/files'
+      path: '/files'
+      fullPath: '/files'
+      preLoaderRoute: typeof FilesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth': {
       id: '/auth'
       path: '/auth'
@@ -172,6 +199,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
   AuthRoute: AuthRoute,
+  FilesRoute: FilesRoute,
   LogsRoute: LogsRoute,
   NetworkRoute: NetworkRoute,
   SettingsRoute: SettingsRoute,
