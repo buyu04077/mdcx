@@ -79,6 +79,30 @@ export interface StorageRootsResponse {
   webdav_roots: StorageRootItem[];
   webdav_profiles: WebDavProfilePublic[];
   current_media_path: string;
+  current_media_paths: string[];
+  current_success_folder: string;
+  current_failed_folder: string;
+  drain_source_dir: boolean;
+  drain_leftover_action: "move_to_failed" | "delete";
+}
+
+export interface UpdateScrapeDirsBody {
+  media_paths?: string[];
+  add_media_paths?: string[];
+  remove_media_paths?: string[];
+  success_output_folder?: string;
+  failed_output_folder?: string;
+  drain_source_dir?: boolean;
+  drain_leftover_action?: "move_to_failed" | "delete";
+}
+
+export interface ScrapeDirsResponse {
+  message: string;
+  media_paths: string[];
+  success_output_folder: string;
+  failed_output_folder: string;
+  drain_source_dir: boolean;
+  drain_leftover_action: "move_to_failed" | "delete";
 }
 
 export interface UnifiedFileItem {
@@ -264,6 +288,18 @@ export async function apiSetMediaPath(path: string): Promise<{ message: string; 
   const { data } = await client.post<Ok<{ message: string; media_path: string }>, unknown, true>({
     url: "/api/v1/files/set-media-path",
     body: { path },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiUpdateScrapeDirs(body: UpdateScrapeDirsBody): Promise<ScrapeDirsResponse> {
+  const { data } = await client.put<Ok<ScrapeDirsResponse>, unknown, true>({
+    url: "/api/v1/files/scrape-dirs",
+    body,
     headers: JSON_HEADERS,
     responseType: "json",
     security: API_SECURITY,

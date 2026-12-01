@@ -1,4 +1,4 @@
-import { Box, Button, Dialog, DialogContent, InputAdornment, TextField, Typography } from "@mui/material";
+import { Box, Button, Chip, Dialog, DialogContent, InputAdornment, TextField, Typography } from "@mui/material";
 import type { FieldProps } from "@rjsf/utils";
 import { useState } from "react";
 import { FileBrowser } from "../FileBrowser";
@@ -27,24 +27,43 @@ export const ServerPathField = ({
   const { multiple = false, type = "mixed", initialPath: initialPathFromUi, refField } = customProps || {};
 
   const { formContext } = registry;
-  const formState = formContext.formData || {};
+  const formState = (formContext?.formData || {}) as Record<string, unknown>;
 
-  const getInitialPath = () => {
+  const getInitialPath = (): string => {
+    if (!multiple && typeof formData === "string" && formData.trim()) {
+      if (formData.startsWith("webdav://") || formData.startsWith("/") || /^[a-zA-Z]:/.test(formData)) {
+        return formData;
+      }
+    }
     if (refField && formState[refField]) {
-      return formState[refField];
+      const refVal = formState[refField];
+      if (Array.isArray(refVal) && typeof refVal[0] === "string" && refVal[0]) {
+        return refVal[0];
+      }
+      if (typeof refVal === "string" && refVal.trim()) {
+        return refVal;
+      }
+    }
+    const firstMedia = Array.isArray(formState.media_paths) ? formState.media_paths[0] : formState.media_path;
+    if (typeof firstMedia === "string" && firstMedia.trim()) {
+      return firstMedia;
     }
     return initialPathFromUi || ".";
   };
 
-  const handleOpen = () => setOpen(true);
-  const handleClose = () => setOpen(false);
-
   const handleSelect = (paths: string[]) => {
-    onChange(multiple ? paths : paths[0]);
-    handleClose();
+    if (multiple) {
+      const existing = Array.isArray(formData) ? (formData as string[]) : [];
+      const merged = Array.from(new Set([...existing, ...paths.filter(Boolean)]));
+      onChange(merged);
+    } else {
+      onChange(paths[0] || "");
+    }
+    setOpen(false);
   };
 
-  const displayValue = Array.isArray(formData) ? formData.join(", ") : formData || "";
+  const listValue = Array.isArray(formData) ? (formData as string[]) : [];
+  const strValue = typeof formData === "string" ? formData : "";
 
   return (
     <>
@@ -59,25 +78,58 @@ export const ServerPathField = ({
           {description}
         </Typography>
       )}
-      <TextField
-        label={label}
-        value={displayValue}
-        required={required}
-        fullWidth
-        slotProps={{
-          input: {
-            readOnly: true,
-            endAdornment: (
-              <InputAdornment position="end">
-                <Button onClick={handleOpen} disabled={disabled || readonly}>
-                  选择{type === "file" ? "文件" : type === "directory" ? "目录" : "路径"}
-                </Button>
-              </InputAdornment>
-            ),
-          },
-        }}
-      />
-      <Dialog open={open} onClose={handleClose} maxWidth="md" fullWidth>
+
+      {multiple ? (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75, alignItems: "center" }}>
+            {listValue.length === 0 ? (
+              <Typography variant="caption" color="text.disabled">
+                尚未选择目录
+              </Typography>
+            ) : (
+              listValue.map((item) => (
+                <Chip
+                  key={item}
+                  size="small"
+                  label={item}
+                  onDelete={
+                    disabled || readonly ? undefined : () => onChange(listValue.filter((entry) => entry !== item))
+                  }
+                  sx={{ fontFamily: "monospace", fontSize: "0.75rem" }}
+                />
+              ))
+            )}
+          </Box>
+          <Box>
+            <Button size="small" variant="outlined" onClick={() => setOpen(true)} disabled={disabled || readonly}>
+              + 选择{type === "file" ? "文件" : type === "directory" ? "目录" : "路径"}
+            </Button>
+          </Box>
+        </Box>
+      ) : (
+        <TextField
+          label={label}
+          value={strValue}
+          onChange={(e) => onChange(e.target.value)}
+          required={required}
+          disabled={disabled || readonly}
+          fullWidth
+          slotProps={{
+            input: {
+              className: "mono",
+              endAdornment: (
+                <InputAdornment position="end">
+                  <Button onClick={() => setOpen(true)} disabled={disabled || readonly}>
+                    选择{type === "file" ? "文件" : type === "directory" ? "目录" : "路径"}
+                  </Button>
+                </InputAdornment>
+              ),
+            },
+          }}
+        />
+      )}
+
+      <Dialog open={open} onClose={() => setOpen(false)} maxWidth="md" fullWidth>
         <DialogContent>
           <Box sx={{ pt: 1 }}>
             <FileBrowser

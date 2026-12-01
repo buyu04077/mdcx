@@ -25,6 +25,7 @@ import type { RJSFSchema, UiSchema } from "@rjsf/utils";
 import validator from "@rjsf/validator-ajv8";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
+import { AxiosError } from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { apiListConfigs } from "@/api/studioApi";
 import {
@@ -39,6 +40,7 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { Config } from "@/client/types.gen";
+import { DirectoryWorkflowCard, type DrainLeftoverActionValue } from "@/components/DirectoryWorkflowCard";
 import { fields } from "@/components/form";
 import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
@@ -56,16 +58,28 @@ interface SettingCategory {
   keys: string[];
 }
 
+const WORKFLOW_CARD_KEYS = new Set([
+  "media_path",
+  "media_paths",
+  "success_output_folder",
+  "failed_output_folder",
+  "drain_source_dir",
+  "drain_leftover_action",
+]);
+
 const CATEGORIES: readonly SettingCategory[] = [
   {
     id: "paths",
     label: "目录与路径",
-    desc: "待刮削目录、输出/失败路径、文件类型与软链接开关",
+    desc: "多选待刮削目录、单选成功/失败输出目录、清空源目录策略与文件类型",
     keys: [
       "media_path",
+      "media_paths",
       "softlink_path",
       "success_output_folder",
       "failed_output_folder",
+      "drain_source_dir",
+      "drain_leftover_action",
       "extrafanart_folder",
       "media_type",
       "sub_type",
@@ -331,7 +345,9 @@ function SettingsComponent() {
       });
     } else {
       const cat = categories.find((c) => c.id === activeCategory);
-      targetKeys = (cat?.keys || []).filter((k) => k in allProps);
+      targetKeys = (cat?.keys || []).filter(
+        (k) => k in allProps && !(activeCategory === "paths" && WORKFLOW_CARD_KEYS.has(k)),
+      );
     }
 
     const properties: Record<string, RJSFSchema> = {};
@@ -391,10 +407,15 @@ function SettingsComponent() {
     try {
       await updateConfig.mutateAsync({ body: draftData as Config });
       await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      await queryClient.invalidateQueries({ queryKey: ["storageRoots"] });
       setIsDirty(false);
       showSuccess("配置已保存");
     } catch (error) {
-      showError(`保存配置失败: ${error}`);
+      const detail =
+        error instanceof AxiosError
+          ? (error.response?.data as { detail?: string } | undefined)?.detail || error.message
+          : String(error);
+      showError(`保存配置失败: ${detail}`);
     }
   };
 
@@ -658,7 +679,7 @@ function SettingsComponent() {
             </Box>
           </Box>
 
-          {/* RJSF Form Area */}
+          {/* Dedicated Directory Workflow Card + RJSF Form Area */}
           <Box
             sx={{
               p: 2.5,
@@ -667,12 +688,36 @@ function SettingsComponent() {
               "& h5": { fontSize: "0.875rem", fontWeight: 600, mb: 1 },
             }}
           >
+            {!searchQuery.trim() && activeCategory === "paths" && draftData && (
+              <DirectoryWorkflowCard
+                mediaPaths={(() => {
+                  const arr = Array.isArray(draftData.media_paths)
+                    ? (draftData.media_paths as string[]).filter(Boolean)
+                    : [];
+                  if (arr.length > 0) return arr;
+                  const legacy = typeof draftData.media_path === "string" ? draftData.media_path.trim() : "";
+                  return legacy ? [legacy] : [];
+                })()}
+                successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
+                failedOutputFolder={String(draftData.failed_output_folder ?? "failed")}
+                drainSourceDir={draftData.drain_source_dir !== false}
+                drainLeftoverAction={
+                  draftData.drain_leftover_action === "delete"
+                    ? "delete"
+                    : ("move_to_failed" as DrainLeftoverActionValue)
+                }
+                onChange={(patch) => handleFormChange(patch)}
+              />
+            )}
+
             {matchedCount === 0 || !slicedSchema ? (
-              <Box sx={{ py: 8, textAlign: "center" }}>
-                <Typography variant="body2" color="text.disabled">
-                  未找到匹配的设置项，请尝试其他关键词。
-                </Typography>
-              </Box>
+              !searchQuery.trim() && activeCategory === "paths" ? null : (
+                <Box sx={{ py: 8, textAlign: "center" }}>
+                  <Typography variant="body2" color="text.disabled">
+                    未找到匹配的设置项，请尝试其他关键词。
+                  </Typography>
+                </Box>
+              )
             ) : (
               <Form
                 key={`${activeCategory}-${searchQuery}`}

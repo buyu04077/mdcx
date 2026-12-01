@@ -123,7 +123,19 @@ function WorkbenchPage() {
     });
   }, [items, filter, search]);
 
-  const activeMediaPath = inspectedPath || configQ.data?.media_path || "./media";
+  const rawConfig = configQ.data as Record<string, unknown> | undefined;
+  const configuredMediaPaths = useMemo(() => {
+    const arr = Array.isArray(rawConfig?.media_paths)
+      ? (rawConfig.media_paths as string[]).filter((s) => typeof s === "string" && s.trim())
+      : [];
+    if (arr.length > 0) return arr;
+    const single = typeof rawConfig?.media_path === "string" ? rawConfig.media_path.trim() : "";
+    return single ? [single] : ["./media"];
+  }, [rawConfig]);
+  const activeMediaPath = inspectedPath || configuredMediaPaths[0] || "./media";
+  const activeSuccessFolder = String(rawConfig?.success_output_folder ?? "JAV_output");
+  const activeFailedFolder = String(rawConfig?.failed_output_folder ?? "failed");
+  const drainSourceEnabled = rawConfig?.drain_source_dir !== false;
   const runningNow = isRunning || Boolean(statusQ.data?.running);
 
   const handleStartScrape = async (useRemain = false) => {
@@ -262,10 +274,31 @@ function WorkbenchPage() {
         >
           {/* Left: Directory & Status */}
           <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2.5, minWidth: 0 }}>
-            <Box>
-              <Typography variant="caption" sx={{ color: "text.disabled", display: "block", mb: 0.4 }}>
-                待刮削目录
-              </Typography>
+            <Box sx={{ minWidth: 0 }}>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 0.4 }}>
+                <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                  待刮削目录
+                </Typography>
+                {configuredMediaPaths.length > 1 && (
+                  <Tooltip title={configuredMediaPaths.join("\n")}>
+                    <Chip
+                      size="small"
+                      label={`共 ${configuredMediaPaths.length} 个`}
+                      variant="outlined"
+                      className="mono"
+                      sx={{ height: 18, fontSize: "0.66rem" }}
+                    />
+                  </Tooltip>
+                )}
+                {drainSourceEnabled && (
+                  <Chip
+                    size="small"
+                    label="刮削后清空源目录"
+                    variant="outlined"
+                    sx={{ height: 18, fontSize: "0.66rem", color: tokens.ok, borderColor: tokens.border }}
+                  />
+                )}
+              </Box>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
                 {activeMediaPath.startsWith("webdav://") ? (
                   <Chip
@@ -278,9 +311,12 @@ function WorkbenchPage() {
                 ) : (
                   <FolderIcon sx={{ fontSize: 14, color: "text.secondary" }} />
                 )}
-                <Typography variant="body2" className="mono" sx={{ fontWeight: 500 }}>
-                  {activeMediaPath}
-                </Typography>
+                <Tooltip title={configuredMediaPaths.join("\n")}>
+                  <Typography variant="body2" className="mono" sx={{ fontWeight: 500 }}>
+                    {activeMediaPath}
+                    {configuredMediaPaths.length > 1 ? ` (+${configuredMediaPaths.length - 1})` : ""}
+                  </Typography>
+                </Tooltip>
                 <Button
                   size="small"
                   variant="text"
@@ -297,7 +333,23 @@ function WorkbenchPage() {
                 >
                   NAS 管理
                 </Button>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => navigate({ to: "/settings" })}
+                  sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
+                >
+                  配置目录
+                </Button>
               </Box>
+              <Typography
+                variant="caption"
+                color="text.disabled"
+                className="mono"
+                sx={{ display: "block", mt: 0.35, fontSize: "0.7rem" }}
+              >
+                成功 → {activeSuccessFolder} · 失败 → {activeFailedFolder}
+              </Typography>
             </Box>
 
             <Box

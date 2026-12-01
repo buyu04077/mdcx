@@ -46,14 +46,16 @@ import {
   apiReadTextFile,
   apiRenameFile,
   apiSaveTextFile,
-  apiSetMediaPath,
   apiTestWebDavConnection,
+  apiUpdateScrapeDirs,
   apiUpdateWebDavProfile,
   apiUploadFile,
   type UnifiedFileItem,
+  type UpdateScrapeDirsBody,
   type WebDavProfilePublic,
   type WebDavTestResponse,
 } from "@/api/webdavApi";
+import { getCurrentConfigQueryKey } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
 import {
   CloseIcon,
@@ -358,7 +360,7 @@ function FilesPage() {
   const saveTextMut = useMutation({
     mutationFn: ({ path, content }: { path: string; content: string }) => apiSaveTextFile(path, content),
   });
-  const setMediaPathMut = useMutation({ mutationFn: apiSetMediaPath });
+  const updateScrapeDirsMut = useMutation({ mutationFn: apiUpdateScrapeDirs });
   const scrapeSingleMut = useMutation({ mutationFn: apiScrapeSingle });
   const uploadMut = useMutation({
     mutationFn: async (files: FileList) => {
@@ -390,11 +392,16 @@ function FilesPage() {
 
   const isWebDav = currentPath.startsWith("webdav://");
   const breadcrumbs = useMemo(() => parseBreadcrumbs(currentPath || "."), [currentPath]);
-  const isCurrentMediaPath = Boolean(
-    currentPath &&
-      rootsQ.data?.current_media_path &&
-      rootsQ.data.current_media_path.replace(/\\/g, "/").replace(/\/+$/, "") ===
-        currentPath.replace(/\\/g, "/").replace(/\/+$/, ""),
+  const normPathKey = (p?: string | null) => (p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const curKey = normPathKey(currentPath);
+  const currentMediaPaths = rootsQ.data?.current_media_paths || [];
+  const isInMediaPaths = Boolean(curKey && currentMediaPaths.some((p) => normPathKey(p) === curKey));
+  const isCurrentSuccessDir = Boolean(curKey && normPathKey(rootsQ.data?.current_success_folder) === curKey);
+  const isCurrentFailedDir = Boolean(curKey && normPathKey(rootsQ.data?.current_failed_folder) === curKey);
+
+  const selectedDirPaths = useMemo(
+    () => items.filter((i) => i.type === "directory" && selected.has(i.path)).map((i) => i.path),
+    [items, selected],
   );
 
   // Handlers
@@ -593,14 +600,14 @@ function FilesPage() {
     }
   };
 
-  const handleSetMediaPath = async () => {
+  const handleUpdateScrapeDirs = async (body: UpdateScrapeDirsBody, successFallback: string) => {
     try {
-      const res = await setMediaPathMut.mutateAsync(currentPath);
-      showSuccess(res.message);
+      const res = await updateScrapeDirsMut.mutateAsync(body);
+      showSuccess(res.message || successFallback);
       queryClient.invalidateQueries({ queryKey: ["storageRoots"] });
-      queryClient.invalidateQueries({ queryKey: ["getCurrentConfig"] });
+      queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
     } catch (e) {
-      showError(`设置刮削目录失败: ${getErrDetail(e)}`);
+      showError(`更新目录配置失败: ${getErrDetail(e)}`);
     }
   };
 
@@ -887,25 +894,75 @@ function FilesPage() {
                 <RefreshIcon sx={{ fontSize: 16 }} />
               </IconButton>
             </Tooltip>
-            {isCurrentMediaPath ? (
+          </Box>
+
+          {/* Directory Role Quick-Assign Bar */}
+          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.75 }}>
+            {isInMediaPaths ? (
               <Chip
                 size="small"
-                label="当前刮削目录"
+                label="已在待刮削目录"
                 color="success"
                 variant="outlined"
-                sx={{ height: 28, fontSize: "0.74rem" }}
+                onDelete={() => handleUpdateScrapeDirs({ remove_media_paths: [currentPath] }, "已从待刮削目录移除")}
+                sx={{ height: 26, fontSize: "0.72rem" }}
               />
             ) : (
               <Button
                 variant="contained"
                 size="small"
-                disabled={!currentPath || setMediaPathMut.isPending}
-                onClick={handleSetMediaPath}
-                startIcon={<PlayIcon sx={{ fontSize: 12 }} />}
+                disabled={!currentPath || updateScrapeDirsMut.isPending}
+                onClick={() => handleUpdateScrapeDirs({ add_media_paths: [currentPath] }, "已加入待刮削目录")}
+                startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
+                sx={{ height: 26, fontSize: "0.73rem" }}
               >
-                设为刮削目录
+                加入刮削目录
               </Button>
             )}
+
+            {isCurrentSuccessDir ? (
+              <Chip
+                size="small"
+                label="当前成功目录"
+                color="primary"
+                variant="filled"
+                sx={{ height: 26, fontSize: "0.72rem" }}
+              />
+            ) : (
+              <Button
+                variant="outlined"
+                size="small"
+                disabled={!currentPath || updateScrapeDirsMut.isPending}
+                onClick={() => handleUpdateScrapeDirs({ success_output_folder: currentPath }, "已设为整理成功目录")}
+                sx={{ height: 26, fontSize: "0.73rem" }}
+              >
+                设为成功目录
+              </Button>
+            )}
+
+            {isCurrentFailedDir ? (
+              <Chip
+                size="small"
+                label="当前失败目录"
+                color="warning"
+                variant="filled"
+                sx={{ height: 26, fontSize: "0.72rem" }}
+              />
+            ) : (
+              <Button
+                variant="outlined"
+                size="small"
+                disabled={!currentPath || updateScrapeDirsMut.isPending}
+                onClick={() => handleUpdateScrapeDirs({ failed_output_folder: currentPath }, "已设为整理失败目录")}
+                sx={{ height: 26, fontSize: "0.73rem" }}
+              >
+                设为失败目录
+              </Button>
+            )}
+
+            <Typography variant="caption" color="text.disabled" className="mono" sx={{ ml: "auto" }}>
+              已选刮削源 {currentMediaPaths.length} 个
+            </Typography>
           </Box>
 
           {/* Breadcrumb Bar */}
@@ -1016,6 +1073,23 @@ function FilesPage() {
               </Button>
               {selected.size > 0 && (
                 <>
+                  {selectedDirPaths.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="contained"
+                      disabled={updateScrapeDirsMut.isPending}
+                      startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
+                      onClick={() => {
+                        handleUpdateScrapeDirs(
+                          { add_media_paths: selectedDirPaths },
+                          `已批量加入 ${selectedDirPaths.length} 个待刮削目录`,
+                        );
+                        setSelected(new Set());
+                      }}
+                    >
+                      批量加入刮削 ({selectedDirPaths.length})
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     variant="outlined"

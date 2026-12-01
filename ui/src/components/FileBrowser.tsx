@@ -362,9 +362,52 @@ export function FileBrowser({
         </List>
       )}
 
+      {!isLoading && !error && allowMultiple && selectedPaths.size > 0 && (
+        <Box
+          sx={{
+            mt: 1.5,
+            p: 1,
+            borderRadius: 1.5,
+            border: (theme) => `1px solid ${theme.palette.divider}`,
+            bgcolor: (theme) => (theme.palette.mode === "dark" ? "#18181c" : "#f4f4f5"),
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 0.75,
+            alignItems: "center",
+          }}
+        >
+          <Typography variant="caption" color="text.secondary">
+            已勾选 ({selectedPaths.size}):
+          </Typography>
+          {Array.from(selectedPaths).map((sel) => (
+            <Chip
+              key={sel}
+              size="small"
+              label={sel}
+              onDelete={() => handleToggleSelection(sel)}
+              sx={{ maxWidth: 280, fontFamily: "monospace", fontSize: "0.7rem", height: 22 }}
+            />
+          ))}
+        </Box>
+      )}
+
       {!isLoading && !error && (
-        <Box sx={{ mt: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <Box sx={{ display: "flex", gap: 1 }}>
+        <Box
+          sx={{
+            mt: 2,
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 1,
+          }}
+        >
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            {allowMultiple && selectionType === "directory" && (
+              <Button variant="outlined" size="small" onClick={() => handleToggleSelection(path)}>
+                {selectedPaths.has(path) ? "取消选中当前目录" : "+ 选中当前目录"}
+              </Button>
+            )}
             {allowMultiple && (
               <>
                 <Button
@@ -376,7 +419,7 @@ export function FileBrowser({
                     items.filter(isItemSelectable).every((item) => selectedPaths.has(item.path))
                   }
                 >
-                  全选
+                  全选当前层
                 </Button>
                 <Button variant="outlined" size="small" onClick={handleClearAll} disabled={selectedPaths.size === 0}>
                   清除
@@ -390,7 +433,7 @@ export function FileBrowser({
             onClick={handleConfirm}
             disabled={selectedPaths.size === 0 && (allowMultiple || selectionType !== "directory")}
           >
-            {`确认选择${selectedPaths.size > 1 ? ` (${selectedPaths.size})` : ""}`}
+            {`确认选择${selectedPaths.size > 0 ? ` (${selectedPaths.size})` : ""}`}
           </Button>
         </Box>
       )}
