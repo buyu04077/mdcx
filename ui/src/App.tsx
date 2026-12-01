@@ -1,7 +1,6 @@
 import "./App.css";
 import CssBaseline from "@mui/material/CssBaseline";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { createRouter, RouterProvider } from "@tanstack/react-router";
 import { client } from "./client/client.gen";
 import { ThemeProvider } from "./contexts/ThemeProvider";
@@ -9,6 +8,7 @@ import { ToastProvider } from "./contexts/ToastProvider";
 import { webSocketManager } from "./hooks/useWebSocket";
 import { routeTree } from "./routeTree.gen";
 import { type LogEntry, useLogStore } from "./store/logStore";
+import { type ShowDataPayload, useScrapeStore } from "./store/scrapeStore";
 
 const router = createRouter({ routeTree });
 declare module "@tanstack/react-router" {
@@ -30,19 +30,78 @@ client.instance.interceptors.response.use(
 );
 
 // 注册全局 WebSocket 消息处理器
-webSocketManager.addHandler<LogEntry>("qt_signal", (_, msg) => {
+webSocketManager.addHandler<LogEntry>("qt_signal", (payload, msg) => {
   useLogStore.getState().addLog(msg);
+
+  if (!payload || typeof payload !== "object") return;
+  const store = useScrapeStore.getState();
+
+  switch (payload.name) {
+    case "show_list_name": {
+      const d = payload.data as { status?: "succ" | "fail"; show_data?: ShowDataPayload | null; real_number?: string };
+      if (d?.status) {
+        store.upsertFromSignal(d.status, d.show_data ?? null, d.real_number ?? "");
+      }
+      break;
+    }
+    case "set_main_info": {
+      const d = payload.data as { show_data?: ShowDataPayload | null };
+      if (d?.show_data) {
+        store.updateActiveFromMainInfo(d.show_data);
+      }
+      break;
+    }
+    case "net_info": {
+      if (typeof payload.data === "string" && payload.data.trim()) {
+        store.addNetLog(payload.data);
+      }
+      break;
+    }
+    case "scrape_state": {
+      const d = payload.data as { running?: boolean };
+      if (typeof d?.running === "boolean") {
+        store.setRunning(d.running);
+      }
+      break;
+    }
+    case "scrape_info": {
+      if (typeof payload.data === "string" && payload.data.trim()) {
+        store.setStatusText(payload.data.trim());
+      }
+      break;
+    }
+    case "logs_failed_settext": {
+      if (typeof payload.data === "string") {
+        store.setFailedLines(payload.data);
+      }
+      break;
+    }
+    case "logs_failed_show": {
+      if (typeof payload.data === "string") {
+        store.appendFailedLine(payload.data);
+      }
+      break;
+    }
+    default:
+      break;
+  }
 });
 
+webSocketManager.addHandler<{ progress?: number; percentage?: number; description?: string }>("progress", (payload) => {
+  if (!payload) return;
+  const pct = typeof payload.percentage === "number" ? payload.percentage : (payload.progress ?? 0);
+  useScrapeStore.getState().setProgress(pct, payload.description);
+});
+
+const queryClient = new QueryClient();
+
 const App = () => {
-  const queryClient = new QueryClient();
   return (
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
           <CssBaseline />
           <RouterProvider router={router} />
-          <ReactQueryDevtools />
         </ToastProvider>
       </QueryClientProvider>
     </ThemeProvider>

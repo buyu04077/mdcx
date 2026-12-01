@@ -1,5 +1,4 @@
 import { createRootRoute, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
-import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { useEffect, useState } from "react";
 import { client } from "@/client/client.gen";
 import { getWebSocketConnections } from "@/client/sdk.gen";
@@ -11,7 +10,7 @@ export const Route = createRootRoute({
     const navigate = useNavigate();
     const location = useLocation();
     const apiKey = localStorage.getItem("apiKey");
-    const [isValidated, setIsValidated] = useState(false);
+    const [_isValidated, setIsValidated] = useState(false);
     const isAuthPage = location.pathname === "/auth";
 
     useEffect(() => {
@@ -20,15 +19,12 @@ export const Route = createRootRoute({
       }
       if (apiKey) {
         client.setConfig({ baseURL: import.meta.env.PROD ? "" : import.meta.env.PUBLIC_DEV_API_URL, auth: apiKey });
-        console.debug(`Base URL: ${import.meta.env.PUBLIC_DEV_API_URL}`);
-        // Perform a check on startup
         getWebSocketConnections()
           .then(() => {
             setIsValidated(true);
           })
           .catch((e) => {
             console.error("Failed to fetch connections:", e);
-            // If the API key is invalid, redirect to auth page
             localStorage.removeItem("apiKey");
             navigate({ to: "/auth", replace: true });
           });
@@ -37,18 +33,15 @@ export const Route = createRootRoute({
       }
     }, [apiKey, navigate, isAuthPage]);
 
-    console.log(`isValidated: ${isValidated}, isAuthPage: ${isAuthPage}`);
     if (isAuthPage) return <Outlet />;
+    if (!apiKey) return null;
 
     return (
-      <>
+      <WebSocketProvider>
         <Layout>
-          <WebSocketProvider>
-            <Outlet />
-          </WebSocketProvider>
+          <Outlet />
         </Layout>
-        <TanStackRouterDevtools />
-      </>
+      </WebSocketProvider>
     );
   },
 });

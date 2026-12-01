@@ -1,0 +1,228 @@
+import { create } from "zustand";
+import { subscribeWithSelector } from "zustand/middleware";
+
+export type QueueItemStatus = "done" | "failed" | "running";
+
+export interface ShowDataPayload {
+  show_name?: string;
+  file_info?: {
+    number?: string;
+    file_name?: string;
+    file_path?: string;
+    file_show_path?: string;
+    folder_path?: string;
+    definition?: string;
+    codec?: string;
+    has_sub?: boolean;
+    mosaic?: string;
+    website_name?: string;
+  };
+  data?: {
+    number?: string;
+    title?: string;
+    originaltitle?: string;
+    actor?: string;
+    release?: string;
+    runtime?: string;
+    studio?: string;
+    series?: string;
+    tag?: string;
+    website?: string;
+    poster?: string;
+    thumb?: string;
+    outline?: string;
+  };
+  other?: {
+    poster_path?: string | null;
+    thumb_path?: string | null;
+    fanart_path?: string | null;
+    poster_size?: [number, number];
+    thumb_size?: [number, number];
+  };
+}
+
+export interface ScrapeQueueItem {
+  id: string;
+  code: string;
+  title: string;
+  originalTitle: string;
+  actor: string;
+  release: string;
+  runtime: string;
+  studio: string;
+  series: string;
+  definition: string;
+  website: string;
+  status: QueueItemStatus;
+  tags: string[];
+  filePath: string;
+  outputPath: string;
+  posterPath: string;
+  thumbPath: string;
+  posterUrl: string;
+  thumbUrl: string;
+  posterSize: string;
+  outline: string;
+  timestamp: string;
+}
+
+export interface NetworkLogEntry {
+  id: string;
+  timestamp: string;
+  text: string;
+}
+
+interface ScrapeStore {
+  items: ScrapeQueueItem[];
+  progress: number;
+  isRunning: boolean;
+  statusText: string;
+  netLogs: NetworkLogEntry[];
+  failedLines: string[];
+  privacyNonce: number;
+
+  upsertFromSignal: (status: "succ" | "fail", showData: ShowDataPayload | null, realNumber: string) => void;
+  updateActiveFromMainInfo: (showData: ShowDataPayload | null) => void;
+  setProgress: (percentage: number, description?: string) => void;
+  setRunning: (running: boolean) => void;
+  setStatusText: (text: string) => void;
+  addNetLog: (text: string) => void;
+  clearNetLogs: () => void;
+  setFailedLines: (text: string) => void;
+  appendFailedLine: (text: string) => void;
+  clearQueue: () => void;
+  triggerGlobalHidePreview: () => void;
+}
+
+const formatNow = () =>
+  new Date().toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function toQueueItem(
+  status: QueueItemStatus,
+  showData: ShowDataPayload | null,
+  fallbackCode = "",
+): ScrapeQueueItem | null {
+  if (!showData && !fallbackCode) return null;
+  const fi = showData?.file_info;
+  const d = showData?.data;
+  const o = showData?.other;
+
+  const code = (fallbackCode || d?.number || fi?.number || showData?.show_name || "UNKNOWN").trim();
+  const rawTags: string[] = [];
+  if (fi?.definition) rawTags.push(fi.definition);
+  if (fi?.has_sub) rawTags.push("中文字幕");
+  if (fi?.mosaic) rawTags.push(fi.mosaic);
+  if (d?.tag) {
+    d.tag
+      .split(/[,，/]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 6)
+      .forEach((t) => {
+        if (!rawTags.includes(t)) rawTags.push(t);
+      });
+  }
+
+  const pSize = o?.poster_size && o.poster_size[0] > 0 ? `${o.poster_size[0]}×${o.poster_size[1]}` : "";
+
+  return {
+    id: `${code}-${fi?.file_path || Date.now()}`,
+    code,
+    title: d?.title || showData?.show_name || fi?.file_name || code,
+    originalTitle: d?.originaltitle || "",
+    actor: d?.actor || "—",
+    release: d?.release || "—",
+    runtime: d?.runtime ? `${d.runtime} min` : "—",
+    studio: d?.studio || "—",
+    series: d?.series || "—",
+    definition: fi?.definition || "—",
+    website: d?.website || fi?.website_name || "—",
+    status,
+    tags: rawTags,
+    filePath: String(fi?.file_path || fi?.file_show_path || "—"),
+    outputPath: String(fi?.folder_path || "—"),
+    posterPath: o?.poster_path ? String(o.poster_path) : "",
+    thumbPath: o?.thumb_path ? String(o.thumb_path) : "",
+    posterUrl: d?.poster || "",
+    thumbUrl: d?.thumb || "",
+    posterSize: pSize,
+    outline: d?.outline || "",
+    timestamp: formatNow(),
+  };
+}
+
+export const useScrapeStore = create<ScrapeStore>()(
+  subscribeWithSelector((set) => ({
+    items: [],
+    progress: 0,
+    isRunning: false,
+    statusText: "就绪",
+    netLogs: [],
+    failedLines: [],
+    privacyNonce: 0,
+
+    upsertFromSignal: (status, showData, realNumber) =>
+      set((state) => {
+        const nextItem = toQueueItem(status === "succ" ? "done" : "failed", showData, realNumber);
+        if (!nextItem) return state;
+        const existingIndex = state.items.findIndex((i) => i.code === nextItem.code);
+        if (existingIndex >= 0) {
+          const updated = [...state.items];
+          updated[existingIndex] = { ...updated[existingIndex], ...nextItem };
+          return { items: updated };
+        }
+        return { items: [nextItem, ...state.items].slice(0, 500) };
+      }),
+
+    updateActiveFromMainInfo: (showData) =>
+      set((state) => {
+        const nextItem = toQueueItem("running", showData);
+        if (!nextItem || nextItem.code === "UNKNOWN") return state;
+        const existingIndex = state.items.findIndex((i) => i.code === nextItem.code);
+        if (existingIndex >= 0) {
+          const prev = state.items[existingIndex];
+          // Don't downgrade already finalized item back to running
+          const status = prev.status === "done" || prev.status === "failed" ? prev.status : "running";
+          const updated = [...state.items];
+          updated[existingIndex] = { ...prev, ...nextItem, status };
+          return { items: updated, isRunning: true };
+        }
+        return { items: [nextItem, ...state.items].slice(0, 500), isRunning: true };
+      }),
+
+    setProgress: (percentage, description) =>
+      set({
+        progress: Math.max(0, Math.min(100, Math.round(percentage))),
+        isRunning: percentage > 0 && percentage < 100,
+        ...(description ? { statusText: description } : {}),
+      }),
+
+    setRunning: (running) => set({ isRunning: running }),
+
+    setStatusText: (text) => set({ statusText: text }),
+
+    addNetLog: (text) =>
+      set((state) => ({
+        netLogs: [...state.netLogs, { id: `${Date.now()}-${Math.random()}`, timestamp: formatNow(), text }].slice(-200),
+      })),
+
+    clearNetLogs: () => set({ netLogs: [] }),
+
+    setFailedLines: (text) =>
+      set({
+        failedLines: text
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      }),
+
+    appendFailedLine: (text) =>
+      set((state) => ({
+        failedLines: [...state.failedLines, text.trim()].filter(Boolean),
+      })),
+
+    clearQueue: () => set({ items: [], progress: 0, isRunning: false, statusText: "就绪" }),
+
+    triggerGlobalHidePreview: () => set((state) => ({ privacyNonce: state.privacyNonce + 1 })),
+  })),
+);

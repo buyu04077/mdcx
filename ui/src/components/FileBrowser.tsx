@@ -1,4 +1,3 @@
-import { Description, Folder } from "@mui/icons-material";
 import {
   Alert,
   Box,
@@ -14,6 +13,7 @@ import {
   ListItemText,
   Paper,
   TextField,
+  Typography,
 } from "@mui/material";
 import { useQuery } from "@tanstack/react-query";
 import { AxiosError } from "axios";
@@ -21,32 +21,13 @@ import type React from "react";
 import { useEffect, useState } from "react";
 import type { FileItem } from "@/client";
 import { listFilesOptions } from "@/client/@tanstack/react-query.gen";
+import { FileIcon, FolderIcon } from "@/components/ObsidianIcons";
 
 interface FileBrowserProps {
-  /**
-   * The initial path to display.
-   * @default '.'
-   */
   initialPath?: string;
-  /**
-   * Callback function that is called when the selection is confirmed.
-   * @param paths The paths of the selected items.
-   */
   onSelect: (paths: string[]) => void;
-  /**
-   * Whether to allow multiple selections.
-   * @default false
-   */
   allowMultiple?: boolean;
-  /**
-   * The type of items that can be selected.
-   * @default 'any'
-   */
   selectionType?: "file" | "directory" | "mixed";
-  /**
-   * Whether to show the path input field.
-   * @default true
-   */
   showPathInput?: boolean;
 }
 
@@ -79,33 +60,30 @@ export function FileBrowser({
 
     if (isItemSelectable(item)) {
       if (allowMultiple) {
-        // For single file selection when multi-select is on, just toggle
         handleToggleSelection(item.path);
       } else {
-        // Single selection mode
-        const newSelectedPaths = new Set([item.path]);
-        setSelectedPaths(newSelectedPaths);
+        setSelectedPaths(new Set([item.path]));
       }
     }
   };
 
-  const handleToggleSelection = (path: string) => {
+  const handleToggleSelection = (itemPath: string) => {
     setSelectedPaths((prev) => {
-      const newSet = new Set(prev);
-      if (newSet.has(path)) {
-        newSet.delete(path);
+      const next = new Set(prev);
+      if (next.has(itemPath)) {
+        next.delete(itemPath);
       } else {
-        newSet.add(path);
+        next.add(itemPath);
       }
-      return newSet;
+      return next;
     });
   };
 
   const handleSelectAll = () => {
     setSelectedPaths((prev) => {
-      const newSet = new Set(prev);
-      items.filter(isItemSelectable).forEach((item) => newSet.add(item.path));
-      return newSet;
+      const next = new Set(prev);
+      items.filter(isItemSelectable).forEach((item) => next.add(item.path));
+      return next;
     });
   };
 
@@ -119,10 +97,6 @@ export function FileBrowser({
     }
   };
 
-  const handlePathInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    setPathInputValue(event.target.value);
-  };
-
   const handlePathInputSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     const newPath = pathInputValue.trim();
@@ -131,58 +105,69 @@ export function FileBrowser({
     }
   };
 
-  const handleBreadcrumbClick = (path: string) => {
-    if (path === "$") {
-      setPath(initialPath);
-      return;
-    }
-    setPath(path);
+  const handleBreadcrumbClick = (targetPath: string) => {
+    setPath(targetPath === "$" ? initialPath : targetPath);
   };
 
   const pathSegments = path.split("/").filter(Boolean);
   const isAbsolute = path.startsWith("/");
 
   return (
-    <Paper elevation={3} sx={{ p: 2, minWidth: 400, maxWidth: 700 }}>
+    <Paper sx={{ p: 2, width: "100%" }}>
       {showPathInput && (
-        <Box component="form" onSubmit={handlePathInputSubmit} sx={{ display: "flex", gap: 1, mb: 1 }}>
+        <Box component="form" onSubmit={handlePathInputSubmit} sx={{ display: "flex", gap: 1, mb: 1.5 }}>
           <TextField
             fullWidth
             size="small"
             variant="outlined"
             value={pathInputValue}
-            onChange={handlePathInputChange}
-            label="Path"
+            onChange={(e) => setPathInputValue(e.target.value)}
+            placeholder="输入服务器路径..."
+            slotProps={{
+              input: { className: "mono" },
+            }}
           />
-          <Button type="submit" variant="contained" size="small">
-            Go
+          <Button type="submit" variant="outlined" size="small" sx={{ px: 2 }}>
+            前往
           </Button>
         </Box>
       )}
-      <Box sx={{ mb: 1, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <Breadcrumbs aria-label="breadcrumb" sx={{ flexGrow: 1 }}>
+
+      <Box
+        sx={{
+          mb: 1.5,
+          px: 1.25,
+          py: 0.75,
+          borderRadius: 1.5,
+          bgcolor: (theme) => (theme.palette.mode === "dark" ? "#18181c" : "#f4f4f5"),
+          border: (theme) => `1px solid ${theme.palette.divider}`,
+        }}
+      >
+        <Breadcrumbs aria-label="breadcrumb" sx={{ fontSize: "0.75rem" }}>
           <Link
             underline="hover"
-            color="inherit"
+            color="text.secondary"
             href="#"
+            className="mono"
             onClick={(e) => {
               e.preventDefault();
               handleBreadcrumbClick("$");
             }}
           >
-            $
+            root
           </Link>
           {pathSegments.map((segment, index) => {
-            const path = `${isAbsolute ? "/" : ""}${pathSegments.slice(0, index + 1).join("/")}`;
+            const target = `${isAbsolute ? "/" : ""}${pathSegments.slice(0, index + 1).join("/")}`;
             return (
               <Link
                 underline="hover"
-                color="inherit"
+                color={index === pathSegments.length - 1 ? "text.primary" : "text.secondary"}
                 href="#"
-                key={path}
+                key={target}
+                className="mono"
                 onClick={(e) => {
                   e.preventDefault();
-                  handleBreadcrumbClick(path);
+                  handleBreadcrumbClick(target);
                 }}
               >
                 {segment}
@@ -191,62 +176,101 @@ export function FileBrowser({
           })}
         </Breadcrumbs>
       </Box>
+
       {isLoading && (
-        <Box sx={{ display: "flex", justifyContent: "center", my: 4 }}>
-          <CircularProgress />
+        <Box sx={{ display: "flex", justifyContent: "center", py: 5 }}>
+          <CircularProgress size={22} />
         </Box>
       )}
+
       {error && (
         <Alert
           severity="error"
-          sx={{ my: 2 }}
+          sx={{ my: 1.5 }}
           action={
             <Button color="inherit" size="small" onClick={() => refetch()}>
-              Retry
+              重试
             </Button>
           }
         >
           {error instanceof AxiosError
             ? error.response?.data?.detail || error.message
-            : "An error occurred while fetching files."}
+            : "获取目录列表失败，请检查服务器连接。"}
         </Alert>
       )}
+
       {total && total > items.length && (
-        <Alert severity="warning" sx={{ mb: 2 }}>
-          文件过多, 仅显示前 1000 项, 共 {total} 项.
+        <Alert severity="warning" sx={{ mb: 1.5 }}>
+          文件过多，仅显示前 1000 项，共 {total} 项。
         </Alert>
       )}
+
       {!isLoading && !error && (
-        <List sx={{ maxHeight: 300, overflow: "auto" }}>
-          {items.map((item) => {
-            const isSelected = selectedPaths.has(item.path);
-            const selectable = isItemSelectable(item);
-            return (
-              <ListItem
-                key={item.path}
-                disablePadding
-                secondaryAction={
-                  allowMultiple &&
-                  selectable && (
-                    <Checkbox edge="end" onChange={() => handleToggleSelection(item.path)} checked={isSelected} />
-                  )
-                }
-              >
-                <ListItemButton
-                  selected={isSelected}
-                  onClick={() => handleItemClick(item)}
-                  disabled={!selectable && item.type !== "directory"}
+        <List
+          dense
+          sx={{
+            maxHeight: 320,
+            overflow: "auto",
+            border: (theme) => `1px solid ${theme.palette.divider}`,
+            borderRadius: 1.5,
+            py: 0.5,
+          }}
+        >
+          {items.length === 0 ? (
+            <Box sx={{ py: 4, textAlign: "center" }}>
+              <Typography variant="caption" color="text.disabled">
+                当前目录为空
+              </Typography>
+            </Box>
+          ) : (
+            items.map((item) => {
+              const isSelected = selectedPaths.has(item.path);
+              const selectable = isItemSelectable(item);
+              return (
+                <ListItem
+                  key={item.path}
+                  disablePadding
+                  secondaryAction={
+                    allowMultiple &&
+                    selectable && (
+                      <Checkbox
+                        size="small"
+                        edge="end"
+                        onChange={() => handleToggleSelection(item.path)}
+                        checked={isSelected}
+                      />
+                    )
+                  }
                 >
-                  <ListItemIcon>{item.type === "directory" ? <Folder /> : <Description />}</ListItemIcon>
-                  <ListItemText primary={item.name} />
-                </ListItemButton>
-              </ListItem>
-            );
-          })}
+                  <ListItemButton
+                    selected={isSelected}
+                    onClick={() => handleItemClick(item)}
+                    disabled={!selectable && item.type !== "directory"}
+                    sx={{ mx: 0.5, py: 0.6 }}
+                  >
+                    <ListItemIcon sx={{ minWidth: 28, color: "text.secondary" }}>
+                      {item.type === "directory" ? (
+                        <FolderIcon sx={{ fontSize: 16 }} />
+                      ) : (
+                        <FileIcon sx={{ fontSize: 16 }} />
+                      )}
+                    </ListItemIcon>
+                    <ListItemText
+                      primary={item.name}
+                      slotProps={{
+                        primary: { className: "mono", sx: { fontSize: "0.78rem" } },
+                      }}
+                    />
+                  </ListItemButton>
+                </ListItem>
+              );
+            })
+          )}
         </List>
       )}
+
       {!isLoading && !error && (
-        <Box sx={{ mt: 2, display: "flex", justifyContent: "space-between" }}>
+        <Box sx={{ mt: 2, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <Box sx={{ display: "flex", gap: 1 }}>
             {allowMultiple && (
               <>
@@ -259,20 +283,21 @@ export function FileBrowser({
                     items.filter(isItemSelectable).every((item) => selectedPaths.has(item.path))
                   }
                 >
-                  Select All
+                  全选
                 </Button>
                 <Button variant="outlined" size="small" onClick={handleClearAll} disabled={selectedPaths.size === 0}>
-                  Clear
+                  清除
                 </Button>
               </>
             )}
           </Box>
           <Button
             variant="contained"
+            size="small"
             onClick={handleConfirm}
             disabled={selectedPaths.size === 0 && (allowMultiple || selectionType !== "directory")}
           >
-            {`Confirm${selectedPaths.size > 1 ? ` (${selectedPaths.size})` : ""}`}
+            {`确认选择${selectedPaths.size > 1 ? ` (${selectedPaths.size})` : ""}`}
           </Button>
         </Box>
       )}
