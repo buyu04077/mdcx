@@ -1,44 +1,743 @@
-import { FormControl, Typography } from "@mui/material";
-import { Form } from "@rjsf/mui";
-import type { RJSFSchema } from "@rjsf/utils";
-import validator from "@rjsf/validator-ajv8";
-import { useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
 import {
+  Alert,
+  Box,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControl,
+  IconButton,
+  InputAdornment,
+  List,
+  ListItemButton,
+  ListItemText,
+  MenuItem,
+  Paper,
+  Select,
+  TextField,
+  Tooltip,
+  Typography,
+} from "@mui/material";
+import { Form } from "@rjsf/mui";
+import type { RJSFSchema, UiSchema } from "@rjsf/utils";
+import validator from "@rjsf/validator-ajv8";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useMemo, useState } from "react";
+import { apiListConfigs } from "@/api/studioApi";
+import {
+  createConfigMutation,
+  deleteConfigMutation,
   getConfigSchemaOptions,
   getConfigUiSchemaOptions,
   getCurrentConfigOptions,
+  getCurrentConfigQueryKey,
+  resetConfigMutation,
+  switchConfigMutation,
+  updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
+import type { Config } from "@/client/types.gen";
 import { fields } from "@/components/form";
+import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
+import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
+import { useToast } from "@/contexts/ToastProvider";
+import { useTheme } from "@/hooks/useTheme";
 
 export const Route = createFileRoute("/settings")({
   component: SettingsComponent,
 });
 
+interface SettingCategory {
+  id: string;
+  label: string;
+  desc: string;
+  keys: string[];
+}
+
+const CATEGORIES: readonly SettingCategory[] = [
+  {
+    id: "paths",
+    label: "目录与路径",
+    desc: "待刮削目录、输出/失败路径、文件类型与软链接开关",
+    keys: [
+      "media_path",
+      "softlink_path",
+      "success_output_folder",
+      "failed_output_folder",
+      "extrafanart_folder",
+      "media_type",
+      "sub_type",
+      "scrape_softlink_path",
+      "auto_link",
+    ],
+  },
+  {
+    id: "cleaning",
+    label: "清理与过滤",
+    desc: "排除目录、文件名清洗字符、大小阈值与清理策略",
+    keys: [
+      "folders",
+      "string",
+      "file_size",
+      "no_escape",
+      "clean_ext",
+      "clean_name",
+      "clean_contains",
+      "clean_size",
+      "clean_ignore_ext",
+      "clean_ignore_contains",
+      "clean_enable",
+    ],
+  },
+  {
+    id: "scraping",
+    label: "刮削与下载",
+    desc: "并发线程、运行模式、文件移动重命名与下载保留清单",
+    keys: [
+      "thread_number",
+      "thread_time",
+      "javdb_time",
+      "main_mode",
+      "read_mode",
+      "update_mode",
+      "update_a_folder",
+      "update_b_folder",
+      "update_c_filetemplate",
+      "update_d_folder",
+      "update_titletemplate",
+      "soft_link",
+      "success_file_move",
+      "failed_file_move",
+      "success_file_rename",
+      "del_empty_folder",
+      "show_poster",
+      "download_files",
+      "keep_files",
+      "download_hd_pics",
+      "google_used",
+      "google_exclude",
+      "scrape_like",
+    ],
+  },
+  {
+    id: "websites",
+    label: "网站与字段源",
+    desc: "各分类数据源列表、字段优先级与独立站点配置",
+    keys: [
+      "website_single",
+      "website_youma",
+      "website_wuma",
+      "website_suren",
+      "website_fc2",
+      "website_oumei",
+      "website_guochan",
+      "title_sehua",
+      "title_yesjav",
+      "title_sehua_zh",
+      "actor_realname",
+      "outline_format",
+      "field_configs",
+      "site_configs",
+    ],
+  },
+  {
+    id: "translate",
+    label: "翻译与 LLM",
+    desc: "DeepL / OpenAI 兼容 LLM 翻译接口、提示词与速率限制",
+    keys: ["translate_config"],
+  },
+  {
+    id: "naming",
+    label: "命名与 NFO",
+    desc: "文件夹与文件命名模板、NFO 字段、标签与分集规则",
+    keys: [
+      "nfo_include_new",
+      "nfo_tagline",
+      "nfo_tag_include",
+      "nfo_tag_series",
+      "nfo_tag_studio",
+      "nfo_tag_publisher",
+      "nfo_tag_actor",
+      "nfo_tag_actor_contains",
+      "folder_name",
+      "naming_file",
+      "naming_media",
+      "prevent_char",
+      "fields_rule",
+      "suffix_sort",
+      "actor_no_name",
+      "release_rule",
+      "folder_name_max",
+      "file_name_max",
+      "actor_name_max",
+      "actor_name_more",
+      "umr_style",
+      "leak_style",
+      "wuma_style",
+      "youma_style",
+      "cd_name",
+      "cd_char",
+      "pic_simple_name",
+      "trailer_simple_name",
+      "hd_name",
+      "hd_get",
+    ],
+  },
+  {
+    id: "sub_watermark",
+    label: "字幕与水印",
+    desc: "中文字幕识别、自动挂字幕与封面/剧照水印位置规则",
+    keys: [
+      "cnword_char",
+      "cnword_style",
+      "folder_cnword",
+      "file_cnword",
+      "subtitle_folder",
+      "subtitle_add",
+      "subtitle_add_chs",
+      "subtitle_add_rescrape",
+      "poster_mark",
+      "thumb_mark",
+      "fanart_mark",
+      "mark_size",
+      "mark_type",
+      "mark_fixed",
+      "mark_pos",
+      "mark_pos_corner",
+      "mark_pos_sub",
+      "mark_pos_mosaic",
+      "mark_pos_hd",
+    ],
+  },
+  {
+    id: "server",
+    label: "媒体服务器",
+    desc: "Emby / Jellyfin 连接配置、演员头像库与本地数据库",
+    keys: [
+      "server_type",
+      "emby_url",
+      "api_key",
+      "user_id",
+      "emby_on",
+      "use_database",
+      "info_database_path",
+      "gfriends_github",
+      "actor_photo_folder",
+      "actor_photo_kodi_auto",
+    ],
+  },
+  {
+    id: "network_log",
+    label: "网络与日志",
+    desc: "代理地址、超时重试、令牌 Cookie 与日志详细级别",
+    keys: [
+      "use_proxy",
+      "proxy_type",
+      "proxy",
+      "timeout",
+      "retry",
+      "theporndb_api_token",
+      "javdb",
+      "javbus",
+      "show_web_log",
+      "show_from_log",
+      "show_data_log",
+      "save_log",
+    ],
+  },
+  {
+    id: "advanced",
+    label: "高级与开关",
+    desc: "定时任务、间歇休息、功能开关与本地目录映射",
+    keys: [
+      "update_check",
+      "local_library",
+      "actors_name",
+      "netdisk_path",
+      "localdisk_path",
+      "window_title",
+      "switch_on",
+      "timed_interval",
+      "rest_count",
+      "rest_time",
+    ],
+  },
+];
+
 function SettingsComponent() {
+  const { resolvedMode } = useTheme();
+  const tokens = OBSIDIAN_TOKENS[resolvedMode];
+  const { showSuccess, showError } = useToast();
+  const queryClient = useQueryClient();
+
   const configQ = useQuery(getCurrentConfigOptions());
   const schemaQ = useQuery(getConfigSchemaOptions());
   const uiSchemaQ = useQuery(getConfigUiSchemaOptions());
+  const configListQ = useQuery({
+    queryKey: ["configList"],
+    queryFn: apiListConfigs,
+    retry: false,
+  });
+
+  const updateConfig = useMutation(updateConfigMutation());
+  const resetConfig = useMutation(resetConfigMutation());
+  const switchConfigMut = useMutation(switchConfigMutation());
+  const createConfigMut = useMutation(createConfigMutation());
+  const deleteConfigMut = useMutation(deleteConfigMutation());
+
+  const [activeCategory, setActiveCategory] = useState<string>(CATEGORIES[0].id);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [draftData, setDraftData] = useState<Record<string, unknown> | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [newProfileOpen, setNewProfileOpen] = useState(false);
+  const [newProfileName, setNewProfileName] = useState("");
+
+  useEffect(() => {
+    if (configQ.data) {
+      setDraftData(configQ.data as Record<string, unknown>);
+      setIsDirty(false);
+    }
+  }, [configQ.data]);
+
+  const fullSchema = schemaQ.data as RJSFSchema | undefined;
+  const fullUiSchema = (uiSchemaQ.data as UiSchema | undefined) ?? {};
+
+  // Compute dynamic categories including any unmapped keys from schema
+  const categories = useMemo(() => {
+    if (!fullSchema?.properties) return CATEGORIES;
+    const mappedKeys = new Set(CATEGORIES.flatMap((c) => c.keys));
+    const extraKeys = Object.keys(fullSchema.properties).filter((k) => !mappedKeys.has(k));
+    if (extraKeys.length === 0) return CATEGORIES;
+    return [...CATEGORIES, { id: "other", label: "其他设置", desc: "其余未归类配置字段", keys: extraKeys }];
+  }, [fullSchema]);
+
+  // Slice schema by search query or active category
+  const { slicedSchema, slicedUiSchema, matchedCount } = useMemo(() => {
+    if (!fullSchema?.properties) {
+      return { slicedSchema: null, slicedUiSchema: {}, matchedCount: 0 };
+    }
+    const allProps = fullSchema.properties as Record<string, RJSFSchema>;
+    const q = searchQuery.trim().toLowerCase();
+
+    let targetKeys: string[] = [];
+    if (q) {
+      targetKeys = Object.keys(allProps).filter((key) => {
+        const prop = allProps[key];
+        const title = String(prop?.title || "").toLowerCase();
+        const desc = String(prop?.description || "").toLowerCase();
+        return key.toLowerCase().includes(q) || title.includes(q) || desc.includes(q);
+      });
+    } else {
+      const cat = categories.find((c) => c.id === activeCategory);
+      targetKeys = (cat?.keys || []).filter((k) => k in allProps);
+    }
+
+    const properties: Record<string, RJSFSchema> = {};
+    const uiProps: UiSchema = {};
+    for (const key of targetKeys) {
+      properties[key] = allProps[key];
+      if (key in fullUiSchema) {
+        uiProps[key] = fullUiSchema[key];
+      }
+    }
+
+    const sliced: RJSFSchema = {
+      ...fullSchema,
+      title: "",
+      description: "",
+      properties,
+      required: (fullSchema.required || []).filter((r) => r in properties),
+    };
+
+    return {
+      slicedSchema: sliced,
+      slicedUiSchema: { ...uiProps, "ui:submitButtonOptions": { norender: true } },
+      matchedCount: targetKeys.length,
+    };
+  }, [fullSchema, fullUiSchema, activeCategory, searchQuery, categories]);
+
+  // Extract only the slice of draftData for the visible sub-form
+  const slicedFormData = useMemo(() => {
+    if (!draftData || !slicedSchema?.properties) return {};
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(slicedSchema.properties)) {
+      if (key in draftData) {
+        out[key] = draftData[key];
+      }
+    }
+    return out;
+  }, [draftData, slicedSchema]);
+
+  const handleFormChange = (changedSlice: Record<string, unknown>) => {
+    setDraftData((prev) => {
+      const next = { ...(prev || {}), ...changedSlice };
+      if (configQ.data) {
+        const baseline = configQ.data as Record<string, unknown>;
+        const actuallyChanged = Object.keys(changedSlice).some(
+          (k) => JSON.stringify(changedSlice[k]) !== JSON.stringify(baseline[k]),
+        );
+        if (actuallyChanged) {
+          setIsDirty(true);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleSave = async () => {
+    if (!draftData) return;
+    try {
+      await updateConfig.mutateAsync({ body: draftData as Config });
+      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      setIsDirty(false);
+      showSuccess("配置已保存");
+    } catch (error) {
+      showError(`保存配置失败: ${error}`);
+    }
+  };
+
+  const handleReset = async () => {
+    try {
+      const fresh = await resetConfig.mutateAsync({});
+      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      if (fresh && typeof fresh === "object") {
+        setDraftData(fresh as Record<string, unknown>);
+      }
+      setIsDirty(false);
+      showSuccess("已恢复默认配置");
+    } catch (error) {
+      showError(`重置配置失败: ${error}`);
+    }
+  };
+
+  const handleSwitchProfile = async (name: string) => {
+    try {
+      await switchConfigMut.mutateAsync({ query: { name } });
+      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      await configListQ.refetch();
+      setIsDirty(false);
+      showSuccess(`已切换至配置方案: ${name}.json`);
+    } catch (error) {
+      showError(`切换配置方案失败: ${error}`);
+    }
+  };
+
+  const handleCreateProfile = async () => {
+    const clean = newProfileName.trim().replace(/\.json$/i, "");
+    if (!clean) return;
+    try {
+      await createConfigMut.mutateAsync({ query: { name: clean } });
+      await configListQ.refetch();
+      setNewProfileName("");
+      setNewProfileOpen(false);
+      showSuccess(`已创建配置方案: ${clean}.json`);
+    } catch (error) {
+      showError(`创建配置方案失败: ${error}`);
+    }
+  };
+
+  const handleDeleteProfile = async (name: string) => {
+    try {
+      await deleteConfigMut.mutateAsync({ query: { name } });
+      await configListQ.refetch();
+      showSuccess(`已删除配置方案: ${name}.json`);
+    } catch (error) {
+      showError(`删除配置方案失败: ${error}`);
+    }
+  };
+
+  if (configQ.isLoading || schemaQ.isLoading || uiSchemaQ.isLoading) {
+    return (
+      <Box sx={{ py: 12, display: "flex", justifyContent: "center" }}>
+        <CircularProgress size={24} />
+      </Box>
+    );
+  }
+
+  if (configQ.isError || schemaQ.isError || uiSchemaQ.isError) {
+    return <Alert severity="error">加载配置架构失败，请确认 MDCx 服务端运行正常且 API Key 有效。</Alert>;
+  }
+
+  const currentCatMeta = categories.find((c) => c.id === activeCategory);
+  const currentProfile = configListQ.data?.current ?? "config";
+  const allProfiles = configListQ.data?.configs ?? [currentProfile];
+  const deletableProfiles = allProfiles.filter((n) => n !== currentProfile);
 
   return (
-    schemaQ.isSuccess &&
-    configQ.isSuccess &&
-    uiSchemaQ.isSuccess && (
-      <div className="p-2">
-        <Typography variant="h4" gutterBottom>
-          设置
-        </Typography>
-        <FormControl fullWidth sx={{ mb: 2 }}>
-          <Form
-            schema={schemaQ.data as RJSFSchema}
-            uiSchema={uiSchemaQ.data}
-            validator={validator}
-            formData={configQ.data}
-            fields={fields}
-            onSubmit={() => {}}
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      {/* Multi-Profile Configuration Bar */}
+      <Paper
+        sx={{
+          px: 2.25,
+          py: 1.5,
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1.5,
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
+          <Typography variant="caption" sx={{ color: "text.disabled", fontWeight: 500 }}>
+            当前配置方案
+          </Typography>
+          <FormControl size="small" sx={{ minWidth: 180 }}>
+            <Select
+              value={currentProfile}
+              onChange={(e) => handleSwitchProfile(e.target.value)}
+              disabled={switchConfigMut.isPending}
+              className="mono"
+              sx={{ fontSize: "0.8rem" }}
+            >
+              {allProfiles.map((name) => (
+                <MenuItem key={name} value={name} className="mono" sx={{ fontSize: "0.8rem" }}>
+                  {name}.json
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+          <Typography variant="caption" className="mono" sx={{ color: "text.disabled" }}>
+            共 {allProfiles.length} 套方案
+          </Typography>
+        </Box>
+
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
+            onClick={() => setNewProfileOpen(true)}
+          >
+            新建方案
+          </Button>
+          {deletableProfiles.length > 0 && (
+            <Tooltip title={`删除非激活方案: ${deletableProfiles[0]}.json`}>
+              <Button
+                variant="outlined"
+                size="small"
+                color="error"
+                startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
+                onClick={() => handleDeleteProfile(deletableProfiles[0])}
+                disabled={deleteConfigMut.isPending}
+              >
+                删除 {deletableProfiles[0]}
+              </Button>
+            </Tooltip>
+          )}
+        </Box>
+      </Paper>
+
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", md: "228px minmax(0, 1fr)" },
+          gap: 2.5,
+          alignItems: "start",
+        }}
+      >
+        {/* Left Sticky Category Anchor Sidebar */}
+        <Box sx={{ position: { md: "sticky" }, top: { md: 72 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
+          <TextField
+            size="small"
+            fullWidth
+            placeholder="搜索设置项..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
+                  </InputAdornment>
+                ),
+              },
+            }}
           />
-        </FormControl>
-      </div>
-    )
+
+          <Paper sx={{ p: 0.75 }}>
+            <List
+              dense
+              disablePadding
+              sx={{ display: "flex", flexDirection: { xs: "row", md: "column" }, overflowX: "auto", gap: 0.25 }}
+            >
+              {categories.map((cat) => {
+                const selected = !searchQuery.trim() && activeCategory === cat.id;
+                return (
+                  <ListItemButton
+                    key={cat.id}
+                    selected={selected}
+                    onClick={() => {
+                      setActiveCategory(cat.id);
+                      setSearchQuery("");
+                    }}
+                    sx={{
+                      py: 0.85,
+                      px: 1.25,
+                      flexShrink: 0,
+                      color: selected ? "text.primary" : "text.secondary",
+                    }}
+                  >
+                    <ListItemText
+                      primary={cat.label}
+                      slotProps={{
+                        primary: {
+                          sx: { fontSize: "0.8125rem", fontWeight: selected ? 600 : 450, whiteSpace: "nowrap" },
+                        },
+                      }}
+                    />
+                  </ListItemButton>
+                );
+              })}
+            </List>
+          </Paper>
+        </Box>
+
+        {/* Right Settings Surface */}
+        <Paper sx={{ overflow: "hidden" }}>
+          {/* Sticky Header & Save Controls */}
+          <Box
+            sx={{
+              px: 2.5,
+              py: 1.75,
+              borderBottom: `1px solid ${tokens.border}`,
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1.5,
+            }}
+          >
+            <Box>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                  {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
+                </Typography>
+                {isDirty && (
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      px: 1,
+                      py: 0.15,
+                      borderRadius: 1,
+                      bgcolor: tokens.surfaceSubtle,
+                      color: tokens.warn,
+                      border: `1px solid ${tokens.border}`,
+                    }}
+                  >
+                    未保存更改
+                  </Typography>
+                )}
+              </Box>
+              {!searchQuery.trim() && currentCatMeta?.desc && (
+                <Typography variant="caption" sx={{ color: "text.disabled" }}>
+                  {currentCatMeta.desc}
+                </Typography>
+              )}
+            </Box>
+
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
+                onClick={handleReset}
+                disabled={resetConfig.isPending}
+              >
+                {resetConfig.isPending ? "重置中..." : "恢复默认"}
+              </Button>
+              <Button
+                variant="contained"
+                size="small"
+                onClick={handleSave}
+                disabled={updateConfig.isPending || !isDirty}
+              >
+                {updateConfig.isPending ? "保存中..." : "保存配置"}
+              </Button>
+            </Box>
+          </Box>
+
+          {/* RJSF Form Area */}
+          <Box
+            sx={{
+              p: 2.5,
+              "& .MuiGrid-root": { gap: 2 },
+              "& .MuiFormControl-root": { mb: 0.5 },
+              "& h5": { fontSize: "0.875rem", fontWeight: 600, mb: 1 },
+            }}
+          >
+            {matchedCount === 0 || !slicedSchema ? (
+              <Box sx={{ py: 8, textAlign: "center" }}>
+                <Typography variant="body2" color="text.disabled">
+                  未找到匹配的设置项，请尝试其他关键词。
+                </Typography>
+              </Box>
+            ) : (
+              <Form
+                key={`${activeCategory}-${searchQuery}`}
+                schema={slicedSchema}
+                uiSchema={slicedUiSchema}
+                validator={validator}
+                formData={slicedFormData}
+                formContext={{ formData: draftData }}
+                fields={fields}
+                onChange={(e) => handleFormChange((e.formData || {}) as Record<string, unknown>)}
+                onSubmit={handleSave}
+              />
+            )}
+          </Box>
+        </Paper>
+      </Box>
+
+      {/* New Profile Dialog */}
+      <Dialog open={newProfileOpen} onClose={() => setNewProfileOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle
+          sx={{
+            px: 2.5,
+            py: 1.5,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            borderBottom: `1px solid ${tokens.border}`,
+          }}
+        >
+          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+            新建配置方案
+          </Typography>
+          <IconButton size="small" onClick={() => setNewProfileOpen(false)}>
+            <CloseIcon sx={{ fontSize: 16 }} />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent sx={{ p: 2.5 }}>
+          <TextField
+            autoFocus
+            fullWidth
+            size="small"
+            label="方案名称（不含 .json）"
+            placeholder="例如：nas_softlink"
+            value={newProfileName}
+            onChange={(e) => setNewProfileName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleCreateProfile();
+            }}
+            slotProps={{ input: { className: "mono" } }}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, py: 1.5, borderTop: `1px solid ${tokens.border}` }}>
+          <Button variant="outlined" size="small" onClick={() => setNewProfileOpen(false)}>
+            取消
+          </Button>
+          <Button
+            variant="contained"
+            size="small"
+            onClick={handleCreateProfile}
+            disabled={!newProfileName.trim() || createConfigMut.isPending}
+          >
+            {createConfigMut.isPending ? "创建中..." : "创建"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
   );
 }
