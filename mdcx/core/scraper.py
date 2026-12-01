@@ -70,6 +70,18 @@ class Scraper:
         self.crawler_provider = crawler_provider
 
     async def run(self, file_mode: FileMode, movie_list: list[Path] | None) -> None:
+        from ..storage.remote_scraper import WebDavScraper
+        from ..storage.uri import is_webdav_uri
+
+        use_webdav = (
+            (file_mode == FileMode.Single and is_webdav_uri(Flags.single_file_path))
+            or bool(movie_list and any(is_webdav_uri(p) for p in movie_list))
+            or (not movie_list and file_mode == FileMode.Default and is_webdav_uri(manager.config.media_path))
+        )
+        if use_webdav:
+            remote_scraper = WebDavScraper(self.crawler_provider)
+            await remote_scraper.run(file_mode, movie_list)  # type: ignore[arg-type]
+            return
         try:
             await self._run(file_mode, movie_list)
         finally:
@@ -795,11 +807,24 @@ def start_new_scrape(file_mode: FileMode, movie_list: list[Path] | None = None) 
 
 def load_remain_list() -> list[Path]:
     """读取上次未完成的剩余刮削任务列表"""
+    from ..storage.uri import is_webdav_uri, normalize_webdav_uri
+
     remain_list_path = resources.u("remain.txt")
     if not remain_list_path.is_file():
         return []
     remains = remain_list_path.read_text(encoding="utf-8").strip()
-    Flags.remain_list = [p for path in remains.split("\n") if path.strip() and (p := Path(path.strip())).suffix]
+    items: list[Path] = []
+    for raw in remains.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if is_webdav_uri(line):
+            u = normalize_webdav_uri(line)
+            if u.suffix:
+                items.append(u)  # type: ignore[arg-type]
+        elif (p := Path(line)).suffix:
+            items.append(p)
+    Flags.remain_list = items
     return Flags.remain_list
 
 

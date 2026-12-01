@@ -125,9 +125,14 @@ async def pic_some_deal(number: str, thumb_final_path: Path, fanart_final_path: 
 
 
 async def save_success_list(old_path: Path | None = None, new_path: Path | None = None) -> None:
+    from ..storage.uri import is_webdav_uri, normalize_webdav_uri
+
     if old_path and NoEscape.RECORD_SUCCESS_FILE in manager.config.no_escape:
+        if is_webdav_uri(old_path) or is_webdav_uri(new_path):
+            target = normalize_webdav_uri(new_path or old_path)
+            Flags.success_list.add(target)  # type: ignore[arg-type]
         # 软硬链接时，保存原路径；否则保存新路径
-        if manager.config.soft_link != 0:
+        elif manager.config.soft_link != 0:
             Flags.success_list.add(old_path)
         elif new_path:
             Flags.success_list.add(new_path)
@@ -205,6 +210,12 @@ async def _clean_empty_fodlers(path: Path, file_mode: FileMode) -> None:
 
 
 async def check_and_clean_files() -> None:
+    from ..storage.remote_scraper import check_and_clean_remote_files
+    from ..storage.uri import is_webdav_uri
+
+    if is_webdav_uri(manager.config.media_path):
+        await check_and_clean_remote_files(manager.config.media_path)
+        return
     signal.change_buttons_status.emit()
     start_time = time.time()
     movie_path = get_movie_path_setting().movie_path
@@ -242,11 +253,24 @@ async def check_and_clean_files() -> None:
 
 def get_success_list() -> None:
     """This function is intended to be sync"""
+    from ..storage.uri import is_webdav_uri, normalize_webdav_uri
+
     Flags.success_save_time = time.time()
     if os.path.isfile(resources.u("success.txt")):
         with open(resources.u("success.txt"), encoding="utf-8", errors="ignore") as f:
             paths = f.readlines()
-            Flags.success_list = {p for path in paths if path.strip() and (p := Path(path.strip())).suffix}
+            parsed: set[Path] = set()
+            for raw in paths:
+                line = raw.strip()
+                if not line:
+                    continue
+                if is_webdav_uri(line):
+                    u = normalize_webdav_uri(line)
+                    if u.suffix:
+                        parsed.add(u)  # type: ignore[arg-type]
+                elif (p := Path(line)).suffix:
+                    parsed.add(p)
+            Flags.success_list = parsed
             executor.run(save_success_list())
     signal.view_success_file_settext.emit(f"查看 ({len(Flags.success_list)})")
 

@@ -41,7 +41,7 @@ class FileInfo:
 
     @property
     def optional_file_path(self) -> Path | None:
-        if self.file_path == Path() or not self.file_path.is_file():
+        if not isinstance(self.file_path, Path) or self.file_path == Path() or not self.file_path.is_file():
             return None
         else:
             return self.file_path
