@@ -1,0 +1,25 @@
+services:
+  mdcx:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mdcx-web:latest
+    container_name: mdcx
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Shanghai
+      - MDCX_HOST=0.0.0.0
+      - MDCX_PORT=8000
+      # 请务必修改为你自己的强密钥（登录 WebUI 时输入）
+      - MDCX_API_KEY=change-me-to-a-strong-key
+      # 允许 WebUI 访问的容器内目录（逗号分隔）；如全部通过 WebDAV 访问保持 /media 即可
+      - MDCX_SAFE_DIRS=/media
+      # 生产环境跨域白名单（同源访问 8000 端口无需修改）
+      - MDCX_CORS_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+    volumes:
+      # 持久化配置、WebDAV 源、SQLite 历史库与成功列表
+      - ./data:/app/userdata
+      # 如需同时管理宿主机/NAS 本地媒体卷，修改左侧宿主机路径
+      - ./media:/media

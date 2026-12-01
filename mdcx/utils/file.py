@@ -1,14 +1,12 @@
 import asyncio
 import os
 import shutil
-import subprocess
 import traceback
 from pathlib import Path
 
 import aiofiles.os
 from PIL import Image
 
-from ..consts import IS_MAC, IS_WINDOWS
 from ..signals import signal
 
 
@@ -80,33 +78,6 @@ def check_pic_sync(p: str):
             except Exception:
                 signal.add_log("删除失败！")
     return False
-
-
-def open_file_thread(p: Path, is_dir: bool) -> None:
-    if IS_WINDOWS:
-        if is_dir:
-            # os.system(f'explorer /select,"{file_path}"')  pyinstall打包后打开文件时会闪现cmd窗口。
-            # file_path路径必须转换为windows样式，并且加上引号（不加引号，文件名过长会截断）。select,后面不能有空格
-            subprocess.Popen(f'explorer /select,"{p}"')
-        else:
-            subprocess.Popen(f'explorer "{p}"')
-    elif IS_MAC:
-        if is_dir:
-            if p.is_symlink():
-                p = p.parent
-            subprocess.Popen(["open", "-R", str(p)])
-        else:
-            subprocess.Popen(["open", str(p)])
-    else:
-        if is_dir:
-            if p.is_symlink():
-                p = p.parent
-            try:
-                subprocess.Popen(["dolphin", "--select", p])
-            except Exception:
-                subprocess.Popen(["xdg-open", "-R", p])
-        else:
-            subprocess.Popen(["xdg-open", p])
 
 
 async def delete_file_async(p: str | Path):
