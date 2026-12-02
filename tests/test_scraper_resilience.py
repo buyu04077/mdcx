@@ -248,3 +248,72 @@ async def test_file_crawler_surfaces_real_site_errors_instead_of_official_noise(
     assert "dmm:" in detail_log
     assert "javdb:" in detail_log
     LogBuffer.clear_thread()
+
+
+@pytest.mark.asyncio
+async def test_progress_bar_tracks_completed_count_and_check_url_is_quiet(tmp_path: Path, monkeypatch):
+    """进度条按真实已完成数（scrape_done）推进而非已启动数，且 check_url 探测不再向实时日志刷屏。"""
+    from mdcx.base.web import check_url
+
+    # 1. 验证 check_url 探测 405 / 通过不会触发顶层 signal.add_log 刷屏
+    emitted_detail: list[str] = []
+    monkeypatch.setattr(signal, "add_log", lambda text: emitted_detail.append(text))
+    monkeypatch.setattr(
+        manager.computed.async_client,
+        "request",
+        AsyncMock(return_value=(None, "HEAD https://awsimgsrc.dmm.co.jp/test.jpg 失败: HTTP 405")),
+    )
+    assert await check_url("https://awsimgsrc.dmm.co.jp/test.jpg") is None
+    assert emitted_detail == []
+
+    # 2. 验证并发 2 部影片时，进度条只在每部完成时按 50% -> 100% 递增，启动瞬间不提前跳到 100%
+    src_dir = tmp_path / "src_prog"
+    succ_dir = tmp_path / "succ_prog"
+    src_dir.mkdir()
+    succ_dir.mkdir()
+    f1 = src_dir / "AAA-001.mp4"
+    f2 = src_dir / "BBB-002.mp4"
+    f1.write_bytes(b"a" * 2048)
+    f2.write_bytes(b"b" * 2048)
+
+    progress_events: list[int] = []
+    monkeypatch.setattr(signal.exec_set_processbar, "emit", lambda v: progress_events.append(v))
+
+    orig_cfg = manager.config.model_copy(deep=True)
+    orig_stop = signal.stop
+    try:
+        manager.config.media_path = str(src_dir)
+        manager.config.media_paths = [str(src_dir)]
+        manager.config.success_output_folder = str(succ_dir)
+        manager.config.file_size = 0.0
+        manager.config.rest_time = timedelta(seconds=0)
+        manager.config.thread_number = 2
+        manager.config.thread_time = 0
+        manager.config.drain_source_dir = False
+        manager.config.emby_on = []
+        manager.config.switch_on = [s for s in manager.config.switch_on if s != Switch.AUTO_EXIT]
+        signal.stop = False
+
+        class _SlowFailProvider:
+            async def get(self, site: Website):
+                class _Crawler:
+                    async def run(self, inp: CrawlerInput) -> CrawlerResponse:
+                        await asyncio.sleep(0.05 if "AAA" in inp.number else 0.12)
+                        return CrawlerResponse(
+                            data=None,
+                            debug_info=CrawlerDebugInfo(execution_time=0.05, error=CralwerException("not found")),
+                        )
+
+                return _Crawler()
+
+            async def close(self):
+                return None
+
+        scraper = Scraper(_SlowFailProvider())  # type: ignore[arg-type]
+        await asyncio.wait_for(scraper._run(FileMode.Default, [f1, f2]), timeout=5.0)
+        # 完成第 1 部 -> 50%，完成第 2 部 -> 100%（不会在刚启动第 2 部时提前上报 100%）
+        assert progress_events[0] == 50
+        assert progress_events[-1] == 100
+    finally:
+        manager.config = orig_cfg
+        signal.stop = orig_stop

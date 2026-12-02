@@ -37,16 +37,14 @@ async def check_url(url: str, length: bool = False, real_url: bool = False):
         return
 
     if "http" not in url:
-        signal.add_log(f"🔴 检测链接失败: 格式错误 {url}")
         return
 
     try:
-        # 使用 request 方法发送 HEAD 请求
-        response, error = await manager.computed.async_client.request("HEAD", url)
+        # 使用 request 方法发送 HEAD 请求（候选封面/预告片探测属正常回退，不向实时日志刷屏）
+        response, _error = await manager.computed.async_client.request("HEAD", url)
 
         # 处理请求失败的情况
         if response is None:
-            signal.add_log(f"🔴 检测链接失败: {error}")
             return
 
         # 不输出获取 dmm预览视频(trailer) 最高分辨率的测试结果到日志中
@@ -60,38 +58,30 @@ async def check_url(url: str, length: bool = False, real_url: bool = False):
 
         # 检查是否需要登录
         if "login" in true_url:
-            signal.add_log(f"🔴 检测链接失败: 需登录 {true_url}")
             return
 
         # 检查是否带有图片不存在的关键词
         bad_url_keys = ["now_printing", "nowprinting", "noimage", "nopic", "media_violation"]
         for each_key in bad_url_keys:
             if each_key in true_url:
-                signal.add_log(f"🔴 检测链接失败: 图片已被网站删除 {url}")
                 return
 
         # 获取文件大小
         content_length = response.headers.get("Content-Length")
         if not content_length:
             # 如果没有获取到文件大小，尝试下载数据
-            content, error = await manager.computed.async_client.get_content(true_url)
+            content, _error = await manager.computed.async_client.get_content(true_url)
 
             if content is not None and len(content) > 0:
-                signal.add_log(f"✅ 检测链接通过: 预下载成功 {true_url}")
                 return 10240 if length else true_url
-            else:
-                signal.add_log(f"🔴 检测链接失败: 未返回大小且预下载失败 {true_url}")
-                return
+            return
         # 如果返回内容的文件大小 < 8k，视为不可用
         elif int(content_length) < 8192:
-            signal.add_log(f"🔴 检测链接失败: 返回大小({content_length}) < 8k {true_url}")
             return
 
-        signal.add_log(f"✅ 检测链接通过: 返回大小({content_length}) {true_url}")
         return int(content_length) if length else true_url
 
-    except Exception as e:
-        signal.add_log(f"🔴 检测链接失败: 未知异常 {e} {url}")
+    except Exception:
         return
 
 

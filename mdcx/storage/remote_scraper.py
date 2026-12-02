@@ -890,10 +890,9 @@ class WebDavScraper:
         )
         path_setting = resolve_remote_movie_paths(source_root_uri, remote_uri)
 
-        progress_value = Flags.scrape_started / count_all * 100
-        signal.exec_set_processbar.emit(int(progress_value))
+        done_pct = (Flags.scrape_done / count_all * 100) if count_all else 0.0
         signal.set_label_file_path.emit(
-            f"正在远程刮削：{Flags.scrape_started}/{count_all} {progress_value:.2f}%\n {remote_uri}"
+            f"正在远程刮削：{Flags.scrape_done}/{count_all} ({done_pct:.1f}%)\n {remote_uri}"
         )
         signal.label_result.emit(
             f" 刮削中：{Flags.scrape_started - Flags.succ_count - Flags.fail_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}"
@@ -978,7 +977,10 @@ class WebDavScraper:
         try:
             Flags.scrape_done += 1
             done_n = Flags.scrape_done
-            pct = f"{done_n / count_all * 100:.1f}%"
+            done_pct = done_n / count_all * 100
+            pct = f"{done_pct:.1f}%"
+            signal.exec_set_processbar.emit(int(done_pct))
+            signal.set_label_file_path.emit(f"已完成：{done_n}/{count_all} ({pct})\n {remote_uri}")
             used = get_used_time(start_time)
             detail_body = LogBuffer.log().get().strip()
             if file_info and json_data and other:

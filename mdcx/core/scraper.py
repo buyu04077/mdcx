@@ -310,12 +310,10 @@ class Scraper:
         file_show_name = file_info.file_show_name
         file_show_path = file_info.file_show_path
 
-        # 显示刮削信息
-        progress_value = Flags.scrape_started / count_all * 100
-        progress_percentage = f"{progress_value:.2f}%"
-        signal.exec_set_processbar.emit(int(progress_value))
+        # 显示刮削信息（进度条统一按已完成数计算，避免高并发时右上角进度大幅超前于实际完成进度）
+        done_pct = (Flags.scrape_done / count_all * 100) if count_all else 0.0
         signal.set_label_file_path.emit(
-            f"正在刮削： {Flags.scrape_started}/{count_all} {progress_percentage} \n {file_show_path}"
+            f"正在刮削：{Flags.scrape_done}/{count_all} ({done_pct:.1f}%) \n {file_show_path}"
         )
         signal.label_result.emit(
             f" 刮削中：{Flags.scrape_started - Flags.succ_count - Flags.fail_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}"
@@ -420,6 +418,8 @@ class Scraper:
             count = Flags.scrape_done
             progress_value = count / count_all * 100
             progress_percentage = f"{progress_value:.1f}%"
+            signal.exec_set_processbar.emit(int(progress_value))
+            signal.set_label_file_path.emit(f"已完成：{count}/{count_all} ({progress_percentage}) \n {file_show_path}")
             used_time = get_used_time(start_time)
             fname = split_path(file_path)[1]
             detail_body = LogBuffer.log().get().strip()
