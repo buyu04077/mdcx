@@ -153,6 +153,32 @@ def test_health_endpoint_without_api_key():
     assert body["status"] == "ok"
 
 
+def test_put_config_saves_proxy_without_500():
+    """PUT /api/v1/config/ 保存配置（含代理设置）不再因参数不匹配报 500，并即时刷新 computed。"""
+    import server
+    from mdcx.server.config import API_KEY
+
+    orig_cfg = manager.config.model_copy(deep=True)
+    orig_computed = manager.computed
+    try:
+        client = TestClient(server.app)
+        headers = {"X-API-KEY": API_KEY}
+        payload = orig_cfg.model_dump(mode="json")
+        payload["use_proxy"] = True
+        payload["proxy"] = "mihomo:7890"
+
+        resp = client.put("/api/v1/config/", json=payload, headers=headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["use_proxy"] is True
+        assert data["proxy"] == "http://mihomo:7890"
+        assert manager.computed.async_client.proxy == "http://mihomo:7890"
+    finally:
+        manager.config = orig_cfg
+        manager.computed = orig_computed
+        manager.save()
+
+
 def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     """校验飞牛 fnOS 部署模板、entrypoint 脚本、Dockerfile 与 GitHub Actions 工作流关键配置完整。"""
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
