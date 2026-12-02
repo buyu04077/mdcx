@@ -166,15 +166,10 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     assert 'exec gosu "$PUID:$PGID"' in entrypoint
     assert 'chown -R "$PUID:$PGID" "$MDCX_DATA_DIR"' in entrypoint
 
-    compose_mihomo = (REPO_ROOT / "deploy" / "docker-compose.fnos-with-mihomo.yml").read_text(encoding="utf-8")
-    assert "metacubex/mihomo:latest" in compose_mihomo
-    assert "ghcr.io/buyu04077/mdcx:latest" in compose_mihomo
-    assert "MDCX_DATA_DIR=/data" in compose_mihomo
-
-    mihomo_example = (REPO_ROOT / "deploy" / "mihomo" / "config.example.yaml").read_text(encoding="utf-8")
-    assert "mixed-port: 7890" in mihomo_example
-    assert "geodata-mode: false" in mihomo_example
-    assert "replace-with-your-clash-subscription-url" in mihomo_example
+    compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "ghcr.io/buyu04077/mdcx:latest" in compose
+    assert "MDCX_DATA_DIR=/data" in compose
+    assert "./data:/data" in compose
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "docker-build.yml").read_text(encoding="utf-8")
     assert "linux/amd64" in workflow

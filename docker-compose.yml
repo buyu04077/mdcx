@@ -1,5 +1,4 @@
-# 飞牛 fnOS / 通用 x86_64 NAS 单容器部署模板（无旁挂代理）
-# 如需自带 Mihomo 轻量代理（无需折腾 NAS 全局梯子），请改用：deploy/docker-compose.fnos-with-mihomo.yml
+# 飞牛 fnOS / 通用 x86_64 NAS 单容器部署模板
 
 services:
   mdcx:
@@ -29,5 +28,5 @@ services:
     volumes:
       # 单目录持久化（升级镜像零数据丢失）
       - ./data:/data
-      # 替换为飞牛 NAS 实际媒体目录，例如：/vol1/1000/Video:/media
+      # 替换为飞牛 NAS 实际媒体总目录，例如：/vol1/1000/Video:/media
       - ./media:/media

@@ -186,8 +186,5 @@ Log/
 dev/
 *.ipynb
 
-# docker & mihomo runtime secrets / artifacts
-deploy/mihomo/config.yaml
-deploy/mihomo/providers/
-deploy/mihomo/cache.db
+# docker export archives
 *.tar.gz
