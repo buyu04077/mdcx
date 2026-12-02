@@ -197,7 +197,7 @@ class GenericBaseCrawler[T: Context = Context](ABC):
         return await self._fetch(ctx, url, use_browser)
 
     async def _fetch(self, ctx: T, url: str, use_browser: bool | None) -> tuple[str | None, str]:
-        if use_browser is not False:
+        if use_browser is not False and self.browser is not None:
             content, error = await self._browser_fetch(ctx, url)
             if content is not None:
                 return content, error

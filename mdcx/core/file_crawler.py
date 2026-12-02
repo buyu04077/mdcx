@@ -11,6 +11,7 @@ from ..gen.field_enums import CrawlerResultFields
 from ..manual import ManualConfig
 from ..models.enums import FileMode
 from ..models.flags import Flags
+from ..models.log_buffer import LogBuffer
 from ..models.types import CrawlerInput, CrawlerResponse, CrawlerResult, CrawlersResult, CrawlTask
 from ..number import is_uncensored
 from ..utils.dataclass import update
@@ -32,6 +33,32 @@ def sprint_source(website: Website, language: Language) -> str:
     if language == Language.UNDEFINED:
         return f"{website.value}"
     return f"{website.value} ({language.value})"
+
+
+def _extract_crawler_error(site: Website, web_data: CrawlerResponse) -> str:
+    """从爬虫调试信息中提炼最具体的失败原因（优先网络/请求失败，其次具体异常，避免空泛提示）。"""
+    logs = [str(line).strip() for line in (web_data.debug_info.logs or []) if str(line).strip()]
+    for line in reversed(logs):
+        if any(
+            kw in line
+            for kw in (
+                "搜索页请求失败",
+                "详情页请求失败",
+                "网络请求错误",
+                "不在官网番号前缀列表中",
+                "未匹配到番号",
+                "ProxyError",
+                "Timeout",
+                "403",
+                "503",
+            )
+        ):
+            return line.splitlines()[0].strip()
+    if err := web_data.debug_info.error:
+        msg = str(err).strip()
+        if msg and not msg.startswith("v1 crawler failed:"):
+            return msg.splitlines()[0].strip()
+    return f"{site.value} 未找到有效数据"
 
 
 def _deal_res(res: CrawlersResult) -> CrawlersResult:
@@ -143,6 +170,7 @@ class FileScraper:
         """
         all_res: dict[tuple[Website, Language], CrawlerResult] = {}
         failed: set[tuple[Website, Language]] = set()  # 记录失败的网站
+        site_errors: dict[Website, str] = {}  # 按站点保序记录真实失败原因，防止吞错
         reduced = CrawlersResult.empty()
         req_info: list[str] = []  # 请求信息列表
 
@@ -186,9 +214,9 @@ class FileScraper:
                         web_data = await self._call_crawler(task_input, site)
                         req_info.append(f"{sprint_source(*key)} ({web_data.debug_info.execution_time:.2f}s)")
                         if web_data.data is None:
-                            if e := web_data.debug_info.error:
-                                raise e
-                            raise ValueError(f"{site} 返回了空数据")
+                            err_msg = _extract_crawler_error(site, web_data)
+                            site_errors.setdefault(site, err_msg)
+                            raise ValueError(err_msg)
                         site_data = web_data.data
                         # 处理并保存结果
                         all_res[key] = web_data.data
@@ -196,17 +224,24 @@ class FileScraper:
                         if site in MULTI_LANGUAGE_WEBSITES and (site, Language.UNDEFINED) not in all_res:
                             all_res[(site, Language.UNDEFINED)] = web_data.data
                     except PatchrightError as e:
-                        if "BrowserType.launch: Executable doesn't exist" in e.message:
-                            e = "找不到 Chrome 浏览器, 请安装或关闭对应网站的 use_browser 选项"
-                        reduced.field_log += f"\n    🔴 {site:<15} (失败: {str(e)})"
+                        err_text = (
+                            "找不到 Chrome 浏览器, 请安装或关闭对应网站的 use_browser 选项"
+                            if "BrowserType.launch: Executable doesn't exist" in e.message
+                            else str(e)
+                        )
+                        site_errors.setdefault(site, err_text)
+                        reduced.field_log += f"\n    🔴 {site:<15} (失败: {err_text})"
                         failed.add(key)
                         continue
                     except TimeoutError:
+                        site_errors.setdefault(site, "请求超时")
                         reduced.field_log += f"\n    🔴 {site:<15} (请求超时)"
                         failed.add(key)
                         continue
                     except Exception as e:
-                        reduced.field_log += f"\n    🔴 {site:<15} (失败: {str(e)})"
+                        err_text = str(e).splitlines()[0].strip() if str(e) else type(e).__name__
+                        site_errors.setdefault(site, err_text)
+                        reduced.field_log += f"\n    🔴 {site:<15} (失败: {err_text})"
                         failed.add(key)
                         continue
 
@@ -234,9 +269,26 @@ class FileScraper:
             else:  # 所有来源都无此字段
                 reduced.field_log += "\n    🔴 所有来源均无数据"
 
-        # 所有来源均失败
+        # 所有来源均失败：将各站点的真实失败原因写入 LogBuffer，避免被 official 等前置跳过原因误导
         if len(all_res) == 0:
+            substantive = [
+                f"{s.value}: {reason}"
+                for s, reason in site_errors.items()
+                if not (s == Website.OFFICIAL and len(site_errors) > 1)
+            ]
+            if not substantive:
+                substantive = [f"{s.value}: {reason}" for s, reason in site_errors.items()]
+            summary = " | ".join(substantive) if substantive else "所有启用站点均未找到有效数据"
+            LogBuffer.error().clear()
+            LogBuffer.error().write(summary)
+            if site_errors:
+                LogBuffer.log().write("\n 🌐 [各站点失败详情]")
+                for s, reason in site_errors.items():
+                    LogBuffer.log().write(f"\n    🔴 {s.value}: {reason}")
             return None
+
+        # 至少有一个来源成功时，清理前置旧版爬虫（如 official）可能残留的无害报错
+        LogBuffer.error().clear()
 
         # 需尽力收集的字段
         for data in all_res.values():
@@ -280,6 +332,9 @@ class FileScraper:
         web_data = await self._call_crawler(task_input, website)
         web_data_json = web_data.data
         if web_data_json is None:
+            err_msg = _extract_crawler_error(website, web_data)
+            LogBuffer.error().clear()
+            LogBuffer.error().write(f"{website.value}: {err_msg}")
             return None
 
         res = update(CrawlersResult.empty(), web_data_json)

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Never, Protocol
 from .browser import BrowserProvider
 from .config.enums import Website
 from .crawlers import get_crawler_compat
+from .signals import signal
 
 if TYPE_CHECKING:
     from .config.models import Config
@@ -24,6 +25,7 @@ class CrawlerProvider:
         self.client = client
         self.browser_provider = BrowserProvider(config)
         self.browser = None
+        self._browser_unavailable = False
         self.lock = asyncio.Lock()
 
     async def get(self, site: Website):
@@ -32,13 +34,20 @@ class CrawlerProvider:
         async with self.lock:
             if site not in self.instances:
                 use_browser = self.config.get_site_config(site).use_browser
-                if use_browser and self.browser is None:
-                    self.browser = await self.browser_provider.get_browser()
+                if use_browser and self.browser is None and not self._browser_unavailable:
+                    try:
+                        self.browser = await self.browser_provider.get_browser()
+                    except Exception as e:
+                        self._browser_unavailable = True
+                        short_err = str(e).splitlines()[0].strip() if str(e) else type(e).__name__
+                        signal.show_log_text(
+                            f" ⚠️ 当前环境未检测到可用浏览器（{site.value} 已自动降级为 HTTP 请求，不再报缺 Chrome 失败）：{short_err}"
+                        )
                 crawler_cls = get_crawler_compat(site)
                 self.instances[site] = crawler_cls(
                     client=self.client,
                     base_url=self.config.get_site_url(site),
-                    browser=self.browser,
+                    browser=self.browser if use_browser else None,
                 )
         return self.instances[site]
 

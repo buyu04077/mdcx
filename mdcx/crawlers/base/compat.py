@@ -48,7 +48,9 @@ class LegacyCrawler:
             data = await self._run(ctx)
             ctx.debug_info.execution_time = time.time() - start_time
             return CrawlerResponse(data=data, debug_info=ctx.debug_info)
-        except Exception:
+        except Exception as e:
+            ctx.debug_info.execution_time = time.time() - start_time
+            ctx.debug_info.error = e
             ctx.debug(traceback.format_exc())
             return CrawlerResponse(debug_info=ctx.debug_info)
 

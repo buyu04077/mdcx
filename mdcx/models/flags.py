@@ -1,4 +1,7 @@
+import asyncio
+import time
 from asyncio import Event
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict
@@ -64,6 +67,8 @@ class _Flags:
     nfo_deal_set: set[Path] = field(default_factory=set)
     # 去获取json的番号列表
     json_get_set: set[str] = field(default_factory=set)
+    # 每个番号首次抓取完成通知事件（无论成功/失败均在 finally 释放，杜绝同番号永久死锁）
+    json_done_events: dict[str, Event] = field(default_factory=dict)
     # 获取成功的json
     json_data_dic: dict[str, ScrapeResult] = field(default_factory=dict)
     img_path: str = ""
@@ -104,8 +109,45 @@ class _Flags:
         self.theme_videos_deal_set = set()
         self.nfo_deal_set = set()
         self.json_get_set = set()
+        self.json_done_events = {}
         self.json_data_dic = {}
         self.img_path = ""
+
+    def claim_number(self, number: str) -> bool:
+        """原子认领番号的首次线上抓取权；返回 True 表示由当前任务负责抓取，False 表示已有前置任务在抓。"""
+        if number not in self.json_get_set:
+            self.json_get_set.add(number)
+            self.json_done_events[number] = Event()
+            return True
+        return False
+
+    async def wait_number(
+        self,
+        number: str,
+        check_stop: Callable[[], None] | None = None,
+        timeout: float = 180.0,
+    ) -> None:
+        """等待前置同番号任务完成（带停止检查与超时兜底，前置失败后也会立即唤醒，杜绝死循环）。"""
+        event = self.json_done_events.get(number)
+        if event is None or event.is_set():
+            return
+        deadline = time.monotonic() + max(1.0, timeout)
+        while not event.is_set():
+            if check_stop is not None:
+                check_stop()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(event.wait(), timeout=min(0.5, remaining))
+            except TimeoutError:
+                continue
+
+    def release_number(self, number: str) -> None:
+        """释放番号抓取等待事件（必须在 finally 中调用，保证成功或失败都唤醒后续同番号任务）。"""
+        event = self.json_done_events.get(number)
+        if event is not None and not event.is_set():
+            event.set()
 
 
 Flags = _Flags()

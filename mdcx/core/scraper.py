@@ -36,7 +36,6 @@ from ..tools.emby_actor_info import creat_kodi_actors
 from ..utils import executor, get_current_time, get_real_time, get_used_time, split_path
 from ..utils.dataclass import update
 from ..utils.file import copy_file_async, move_file_async
-from ..utils.path import is_descendant
 from .file import creat_folder, deal_old_files, get_file_info_v2, get_output_name, move_movie
 from .file_crawler import FileScraper
 from .image import add_mark
@@ -80,11 +79,7 @@ class Scraper:
         use_webdav = (
             (file_mode == FileMode.Single and is_webdav_uri(Flags.single_file_path))
             or bool(movie_list and any(is_webdav_uri(p) for p in movie_list))
-            or (
-                not movie_list
-                and file_mode == FileMode.Default
-                and any(is_webdav_uri(p) for p in configured_paths)
-            )
+            or (not movie_list and file_mode == FileMode.Default and any(is_webdav_uri(p) for p in configured_paths))
         )
         if use_webdav:
             remote_scraper = WebDavScraper(self.crawler_provider)
@@ -97,6 +92,7 @@ class Scraper:
 
     async def _run(self, file_mode: FileMode, movie_list: list[Path] | None) -> None:
         Flags.reset()
+        Flags.rest_time_convert = max(0, int(manager.config.rest_time.total_seconds()))
         self._preserved_local_failed.clear()
         self._local_source_by_file.clear()
         if movie_list is None:
@@ -180,9 +176,12 @@ class Scraper:
                     thread_number = task_count
                 signal.show_log_text(f" 🕷 开启异步并发，并发数（{thread_number}），线程延时（{thread_time}）秒...")
             if Switch.REST_SCRAPE in manager.config.switch_on and manager.config.main_mode != 4:
-                signal.show_log_text(
-                    f'<font color="brown"> 🍯 间歇刮削 已启用，连续刮削 {manager.config.rest_count} 个文件后，将自动休息 {Flags.rest_time_convert} 秒...</font>'
-                )
+                if Flags.rest_time_convert > 0 and manager.config.rest_count > 0:
+                    signal.show_log_text(
+                        f'<font color="brown"> 🍯 间歇刮削 已启用，连续刮削 {manager.config.rest_count} 个文件后，将自动休息 {Flags.rest_time_convert} 秒...</font>'
+                    )
+                else:
+                    signal.show_log_text(" 💡 间歇刮削已勾选但休息时间为 0 秒，本次将连续刮削不暂停。")
 
             Flags.next_start_time = time.time()
 
@@ -266,10 +265,12 @@ class Scraper:
         if len(show_name) > 40:
             show_name = show_name[:40] + "..."
 
-        # 处理间歇任务
+        # 处理间歇任务（仅当 rest_time > 0 时才启用分批门控，避免 0 秒休息造成无意义队尾卡顿）
         while (
             manager.config.main_mode != 4
             and Switch.REST_SCRAPE in manager.config.switch_on
+            and Flags.rest_time_convert > 0
+            and manager.config.rest_count > 0
             and count - Flags.rest_now_begin_count > manager.config.rest_count
         ):
             self._check_stop(show_name)
@@ -306,7 +307,6 @@ class Scraper:
         # 获取文件基础信息
         file_info = await get_file_info_v2(file_path)
         number = file_info.number
-        folder_old_path = file_info.folder_path
         file_show_name = file_info.file_show_name
         file_show_path = file_info.file_show_path
 
@@ -330,21 +330,37 @@ class Scraper:
                 f"\n 😸 [Note] You specified 「 {website_single} 」, some videos may not have results! "
             )
 
-        # 获取刮削数据
+        # 获取刮削数据（加单文件超时兜底 + finally 必释同番号锁，防止任意单文件卡死拖垮整批）
         json_data = None
         other = None
+        claimed_numbers: list[str] = []
+        single_timeout = max(180, int(manager.config.timeout or 10) * 15)
         try:
-            json_data, other = await self._process_one_file(file_info, file_mode)
+            json_data, other = await asyncio.wait_for(
+                self._process_one_file(file_info, file_mode, claimed_numbers=claimed_numbers),
+                timeout=single_timeout,
+            )
             if json_data and other:
                 if manager.config.main_mode == 4:
                     number = json_data.number  # 读取模式且存在nfo时，可能会导致movie_number改变，需要更新
                 Flags.json_data_dic.update({number: ScrapeResult(file_info, json_data, other)})
+                if file_info.number and file_info.number != number:
+                    Flags.json_data_dic.update({file_info.number: ScrapeResult(file_info, json_data, other)})
+        except StopScrape:
+            return
+        except TimeoutError:
+            self._check_stop(show_name)
+            LogBuffer.error().write(f"单文件刮削超时（>{single_timeout}s），已自动跳过以避免阻塞后续队列")
+            LogBuffer.log().write(f"\n ⏱ 单文件刮削超时（>{single_timeout}s），自动跳过")
         except Exception as e:
             self._check_stop(show_name)
             signal.show_traceback_log(traceback.format_exc())
             signal.show_log_text(traceback.format_exc())
             LogBuffer.error().write("scrape file error: " + str(e))
             LogBuffer.log().write("\n" + traceback.format_exc())
+        finally:
+            for claimed_num in claimed_numbers:
+                Flags.release_number(claimed_num)
 
         # 显示刮削数据
         try:
@@ -382,9 +398,10 @@ class Scraper:
                         LogBuffer.log().write(
                             "\n 🔴 该问题为权限问题：请尝试以管理员身份运行，同时关闭其他正在运行的Python脚本！"
                         )
-                src_root = getattr(self, "_local_source_by_file", {}).get(file_path) or get_movie_path_setting(
-                    file_path
-                ).movie_path
+                src_root = (
+                    getattr(self, "_local_source_by_file", {}).get(file_path)
+                    or get_movie_path_setting(file_path).movie_path
+                )
                 fail_file_path = await keep_failed_file_in_source_root(src_root, file_path)
                 if hasattr(self, "_preserved_local_failed"):
                     self._preserved_local_failed.add(fail_file_path)
@@ -410,7 +427,9 @@ class Scraper:
                 headline = f"✅ [{count}/{count_all} · {progress_percentage}] {json_data.number or fname} 刮削成功（{used_time}s）"
             else:
                 err_short = (LogBuffer.error().get() or "未知错误").splitlines()[0].strip()
-                headline = f"🔴 [{count}/{count_all} · {progress_percentage}] {fname} 刮削失败：{err_short}（{used_time}s）"
+                headline = (
+                    f"🔴 [{count}/{count_all} · {progress_percentage}] {fname} 刮削失败：{err_short}（{used_time}s）"
+                )
             signal.show_log_text(f"{headline}\n{detail_body}" if detail_body else headline)
             remain_count = Flags.scrape_started - count
             signal.label_result.emit(f" 刮削中：{remain_count} 成功：{Flags.succ_count} 失败：{Flags.fail_count}")
@@ -434,33 +453,49 @@ class Scraper:
             signal.show_log_text(traceback.format_exc())
             signal.show_log_text(str(e))
 
-        # 处理间歇刮削
+        # 处理间歇刮削（仅 rest_time > 0 时生效；响应停止信号并保证 finally 释放休眠锁）
         try:
-            if manager.config.main_mode != 4 and Switch.REST_SCRAPE in manager.config.switch_on:
+            if (
+                manager.config.main_mode != 4
+                and Switch.REST_SCRAPE in manager.config.switch_on
+                and Flags.rest_time_convert > 0
+                and manager.config.rest_count > 0
+            ):
                 time_note = f" 🏖 已累计刮削 {count}/{count_all}，已连续刮削 {count - Flags.rest_now_begin_count}/{manager.config.rest_count}..."
                 signal.show_log_text(time_note)
                 if count - Flags.rest_now_begin_count >= manager.config.rest_count:
                     if Flags.scrape_starting > count:
                         time_note = f" 🏖 当前还存在 {Flags.scrape_starting - count} 个已经在刮削的任务，等待这些任务结束将进入休息状态...\n"
                         signal.show_log_text(time_note)
-                        await Flags.sleep_end.wait()  # 等待休眠结束
+                        while not Flags.sleep_end.is_set() and not signal.stop:
+                            try:
+                                await asyncio.wait_for(Flags.sleep_end.wait(), timeout=1.0)
+                            except TimeoutError:
+                                continue
                     elif Flags.sleep_end.is_set() and count < count_all:
                         Flags.sleep_end.clear()  # 开始休眠
-                        Flags.rest_next_begin_time = time.time()  # 下一轮倒计时开始时间
-                        time_note = f'\n ⏸ 休息 {Flags.rest_time_convert} 秒，将在 <font color="red">{get_real_time(Flags.rest_next_begin_time + Flags.rest_time_convert)}</font> 继续刮削剩余的 {count_all - count} 个任务...\n'
-                        signal.show_log_text(time_note)
-                        while (
-                            Switch.REST_SCRAPE in manager.config.switch_on
-                            and time.time() - Flags.rest_next_begin_time < Flags.rest_time_convert
-                        ):
-                            if Flags.scrape_starting > count:  # 如果突然调大了文件数量，这时跳出休眠
-                                break
-                            await asyncio.sleep(1)
-                        Flags.rest_now_begin_count = count
-                        Flags.sleep_end.set()  # 休眠结束，下一轮开始
-                        Flags.next_start_time = time.time() - manager.config.thread_time
+                        try:
+                            Flags.rest_next_begin_time = time.time()  # 下一轮倒计时开始时间
+                            time_note = f'\n ⏸ 休息 {Flags.rest_time_convert} 秒，将在 <font color="red">{get_real_time(Flags.rest_next_begin_time + Flags.rest_time_convert)}</font> 继续刮削剩余的 {count_all - count} 个任务...\n'
+                            signal.show_log_text(time_note)
+                            while (
+                                not signal.stop
+                                and Switch.REST_SCRAPE in manager.config.switch_on
+                                and time.time() - Flags.rest_next_begin_time < Flags.rest_time_convert
+                            ):
+                                if Flags.scrape_starting > count:  # 如果突然调大了文件数量，这时跳出休眠
+                                    break
+                                await asyncio.sleep(1)
+                        finally:
+                            Flags.rest_now_begin_count = count
+                            Flags.sleep_end.set()  # 休眠结束，下一轮开始
+                            Flags.next_start_time = time.time() - manager.config.thread_time
                     else:
-                        await Flags.sleep_end.wait()
+                        while not Flags.sleep_end.is_set() and not signal.stop:
+                            try:
+                                await asyncio.wait_for(Flags.sleep_end.wait(), timeout=1.0)
+                            except TimeoutError:
+                                continue
         except Exception as e:
             self._check_stop(show_name)
             signal.show_traceback_log(traceback.format_exc())
@@ -470,7 +505,11 @@ class Scraper:
         LogBuffer.clear_thread()
 
     async def _process_one_file(
-        self, file_info: FileInfo, file_mode: FileMode
+        self,
+        file_info: FileInfo,
+        file_mode: FileMode,
+        *,
+        claimed_numbers: list[str] | None = None,
     ) -> tuple[CrawlersResult | None, OtherInfo | None]:
         # 处理单个文件刮削
         # 初始化所需变量
@@ -548,17 +587,17 @@ class Scraper:
                 update_nfo = True
 
         # 刮削json_data
-        # 获取已刮削的json_data
+        # 获取已刮削的json_data（使用带 finally 释放的事件机制，前置失败不再导致同番号永久死锁）
         if "." in movie_number or file_info.mosaic in ["国产"]:
             pass
-        elif movie_number not in Flags.json_get_set:
-            # 第一次遇到该番号，刮削
-            Flags.json_get_set.add(movie_number)
+        elif Flags.claim_number(movie_number):
+            if claimed_numbers is not None:
+                claimed_numbers.append(movie_number)
         elif not Flags.json_data_dic.get(movie_number):
-            # 已经获取过该番号的json_data（如同一番号的其他集），但已刮削字典中找不到，说明第一次遇到它的线程还没刮削完，等它结束。
-            # todo 修改此处实现, 不要对分集启动多个刮削任务
-            while not Flags.json_data_dic.get(movie_number):
-                await asyncio.sleep(1)
+            await Flags.wait_number(
+                movie_number,
+                check_stop=lambda: self._check_stop(file_info.file_name),
+            )
 
         pre_data = Flags.json_data_dic.get(movie_number)
         # 已存在该番号数据时直接使用该数据

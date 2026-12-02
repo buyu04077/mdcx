@@ -14,7 +14,6 @@ from ..base.file import copy_trailer_to_theme_videos, pic_some_deal, save_succes
 from ..base.image import extrafanart_copy2, extrafanart_extras_copy
 from ..config.enums import (
     DownloadableFile,
-    DrainLeftoverAction,
     EmbyAction,
     KeepableFile,
     NoEscape,
@@ -162,7 +161,11 @@ def resolve_remote_movie_paths(
             )
 
     # 防循环：自动排除位于源目录内部的成功输出目录
-    if success_folder != movie_path and _is_same_or_descendant(success_folder, movie_path) and success_folder not in ignore_dirs:
+    if (
+        success_folder != movie_path
+        and _is_same_or_descendant(success_folder, movie_path)
+        and success_folder not in ignore_dirs
+    ):
         ignore_dirs.append(success_folder)
 
     return RemoteMoviePathSetting(
@@ -273,9 +276,7 @@ async def drain_remote_source_dir(
 
     # 安全防呆：若用户错误把成功目录设成了待刮削目录本身，绝不执行清扫
     if root_path == setting.success_folder:
-        signal.show_log_text(
-            f" ⚠️ 待刮削目录 {root_path} 与整理成功目录相同，已跳过源目录清理操作以防误删数据。"
-        )
+        signal.show_log_text(f" ⚠️ 待刮削目录 {root_path} 与整理成功目录相同，已跳过源目录清理操作以防误删数据。")
         return 0, 0
 
     ignore_set = {d for d in protected_dirs if _is_same_or_descendant(d, root_path)}
@@ -324,7 +325,9 @@ async def check_and_clean_remote_files(media_uris: list[str] | str) -> None:
             path_setting = resolve_remote_movie_paths(media_uri)
             signal.show_log_text(f" 🌐 Remote WebDAV path: {media_uri}")
             async with webdav_registry.create_client(path_setting.profile_id) as client:
-                async for _, _, files in client.walk(path_setting.movie_path, ignore_dirs=set(path_setting.ignore_dirs)):
+                async for _, _, files in client.walk(
+                    path_setting.movie_path, ignore_dirs=set(path_setting.ignore_dirs)
+                ):
                     for entry in files:
                         if _need_clean_remote(entry):
                             total += 1
@@ -639,6 +642,7 @@ class WebDavScraper:
 
     async def _run(self, file_mode: FileMode, movie_list: list[Path | str] | None = None) -> None:
         Flags.reset()
+        Flags.rest_time_convert = max(0, int(manager.config.rest_time.total_seconds()))
         Flags.scrape_start_time = time.time()
         Flags.file_mode = file_mode
         self._preserved_failed_files.clear()
@@ -851,6 +855,8 @@ class WebDavScraper:
         while (
             manager.config.main_mode != 4
             and Switch.REST_SCRAPE in manager.config.switch_on
+            and Flags.rest_time_convert > 0
+            and manager.config.rest_count > 0
             and count - Flags.rest_now_begin_count > manager.config.rest_count
         ):
             self._check_stop(show_name)
@@ -896,26 +902,41 @@ class WebDavScraper:
         file_info: FileInfo | None = None
         json_data: CrawlersResult | None = None
         other: OtherInfo | None = None
+        claimed_numbers: list[str] = []
+        single_timeout = max(240, int(manager.config.timeout or 10) * 18)
         try:
-            file_info, json_data, other = await self._process_one_remote_file(
-                client,
-                remote_uri,
-                path_setting,
-                file_mode,
-                start_time,
-                force_move=drain_enabled,
+            file_info, json_data, other = await asyncio.wait_for(
+                self._process_one_remote_file(
+                    client,
+                    remote_uri,
+                    path_setting,
+                    file_mode,
+                    start_time,
+                    force_move=drain_enabled,
+                    claimed_numbers=claimed_numbers,
+                ),
+                timeout=single_timeout,
             )
             if file_info and json_data and other:
                 number = json_data.number if manager.config.main_mode == 4 else file_info.number
                 Flags.json_data_dic.update({number: ScrapeResult(file_info, json_data, other)})
+                if file_info.number and file_info.number != number:
+                    Flags.json_data_dic.update({file_info.number: ScrapeResult(file_info, json_data, other)})
         except StopRemoteScrape:
             return
+        except TimeoutError:
+            self._check_stop(show_name)
+            LogBuffer.error().write(f"单文件远程刮削超时（>{single_timeout}s），已自动跳过以避免阻塞后续队列")
+            LogBuffer.log().write(f"\n ⏱ 单文件远程刮削超时（>{single_timeout}s），自动跳过")
         except Exception as e:
             self._check_stop(show_name)
             signal.show_traceback_log(traceback.format_exc())
             signal.show_log_text(traceback.format_exc())
             LogBuffer.error().write("remote scrape error: " + str(e))
             LogBuffer.log().write("\n" + traceback.format_exc())
+        finally:
+            for claimed_num in claimed_numbers:
+                Flags.release_number(claimed_num)
 
         try:
             show_data = ShowData.empty()
@@ -929,9 +950,8 @@ class WebDavScraper:
                 show_data.data = json_data
                 show_data.other = other
                 Flags.succ_count += 1
-                show_data.show_name = (
-                    f"{Flags.count_claw}-{Flags.succ_count}.{file_info.file_show_name}"
-                    + (f"-{file_info.definition}" if file_info.definition else "")
+                show_data.show_name = f"{Flags.count_claw}-{Flags.succ_count}.{file_info.file_show_name}" + (
+                    f"-{file_info.definition}" if file_info.definition else ""
                 )
                 signal.show_list_name("succ", show_data, json_data.number or file_info.number)
             else:
@@ -982,27 +1002,39 @@ class WebDavScraper:
             pass
 
         try:
-            if manager.config.main_mode != 4 and Switch.REST_SCRAPE in manager.config.switch_on:
+            if (
+                manager.config.main_mode != 4
+                and Switch.REST_SCRAPE in manager.config.switch_on
+                and Flags.rest_time_convert > 0
+                and manager.config.rest_count > 0
+            ):
                 done_n = Flags.scrape_done
                 if done_n - Flags.rest_now_begin_count >= manager.config.rest_count:
                     if Flags.scrape_starting > done_n:
-                        await Flags.sleep_end.wait()
+                        while not Flags.sleep_end.is_set() and not signal.stop:
+                            try:
+                                await asyncio.wait_for(Flags.sleep_end.wait(), timeout=1.0)
+                            except TimeoutError:
+                                continue
                     elif Flags.sleep_end.is_set() and done_n < count_all:
                         Flags.sleep_end.clear()
-                        Flags.rest_next_begin_time = time.time()
-                        signal.show_log_text(
-                            f"\n ⏸ 休息 {Flags.rest_time_convert} 秒，将在 {get_real_time(Flags.rest_next_begin_time + Flags.rest_time_convert)} 继续..."
-                        )
-                        while (
-                            Switch.REST_SCRAPE in manager.config.switch_on
-                            and time.time() - Flags.rest_next_begin_time < Flags.rest_time_convert
-                        ):
-                            if Flags.scrape_starting > done_n:
-                                break
-                            await asyncio.sleep(1)
-                        Flags.rest_now_begin_count = done_n
-                        Flags.sleep_end.set()
-                        Flags.next_start_time = time.time() - manager.config.thread_time
+                        try:
+                            Flags.rest_next_begin_time = time.time()
+                            signal.show_log_text(
+                                f"\n ⏸ 休息 {Flags.rest_time_convert} 秒，将在 {get_real_time(Flags.rest_next_begin_time + Flags.rest_time_convert)} 继续..."
+                            )
+                            while (
+                                not signal.stop
+                                and Switch.REST_SCRAPE in manager.config.switch_on
+                                and time.time() - Flags.rest_next_begin_time < Flags.rest_time_convert
+                            ):
+                                if Flags.scrape_starting > done_n:
+                                    break
+                                await asyncio.sleep(1)
+                        finally:
+                            Flags.rest_now_begin_count = done_n
+                            Flags.sleep_end.set()
+                            Flags.next_start_time = time.time() - manager.config.thread_time
         except Exception:
             pass
 
@@ -1017,6 +1049,7 @@ class WebDavScraper:
         start_time: float,
         *,
         force_move: bool = False,
+        claimed_numbers: list[str] | None = None,
     ) -> tuple[FileInfo | None, CrawlersResult | None, OtherInfo | None]:
         profile_id = remote_uri.profile_id
         remote_video_path = remote_uri.remote_path
@@ -1134,14 +1167,17 @@ class WebDavScraper:
                 if is_nfo_existed and ReadMode.HAS_NFO_UPDATE in read_mode and ReadMode.READ_UPDATE_NFO in read_mode:
                     update_nfo = True
 
-            # 4. 复用同批次番号缓存或调用全部线上爬虫
+            # 4. 复用同批次番号缓存或调用全部线上爬虫（带 finally 释放事件，杜绝前置失败引发同番号死锁）
             if "." in movie_number or file_info.mosaic in ["国产"]:
                 pass
-            elif movie_number not in Flags.json_get_set:
-                Flags.json_get_set.add(movie_number)
+            elif Flags.claim_number(movie_number):
+                if claimed_numbers is not None:
+                    claimed_numbers.append(movie_number)
             elif not Flags.json_data_dic.get(movie_number):
-                while not Flags.json_data_dic.get(movie_number):
-                    await asyncio.sleep(1)
+                await Flags.wait_number(
+                    movie_number,
+                    check_stop=lambda: self._check_stop(file_info.file_name),
+                )
 
             pre_data = Flags.json_data_dic.get(movie_number)
             if pre_data and "." not in movie_number and file_info.mosaic not in ["国产"]:
@@ -1199,7 +1235,9 @@ class WebDavScraper:
                 Flags.file_new_path_dic[remote_file_new_uri] = [remote_uri]  # type: ignore[index,list-item]
             else:
                 done_list.append(remote_uri)  # type: ignore[arg-type]
-                LogBuffer.error().write("存在重复的远程目标路径，已转入失败处理：\n    🍁 " + "\n    🍁 ".join(map(str, done_list)))
+                LogBuffer.error().write(
+                    "存在重复的远程目标路径，已转入失败处理：\n    🍁 " + "\n    🍁 ".join(map(str, done_list))
+                )
                 return file_info, None, None
 
             same_file_target = remote_file_new == remote_video_path
