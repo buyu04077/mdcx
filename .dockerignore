@@ -10,9 +10,12 @@ ui/node_modules
 ui/dist
 config.json
 config.ini
+MDCx.config
 webdav_profiles.json
 mdcx_history.db*
 userdata/
 Log/
 tests/
 dev/
+deploy/
+*.tar.gz

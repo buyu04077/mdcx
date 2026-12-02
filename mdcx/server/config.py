@@ -13,13 +13,14 @@ class Config(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="ignore",
     )
 
     host: str = Field(default="localhost")
     port: int = Field(default=8000)
+    data_dir: str | None = Field(default=None, description="容器/单目录持久化根目录（MDCX_DATA_DIR）")
 
-    api_key_: str | None = Field(default=None, init_var=True)
-    api_key: str = ""
+    api_key: str = Field(default="")
     safe_dirs: str | None = Field(default=None, description="逗号分隔的路径列表, 指定哪些目录可以被访问.")
     cors_origins: str = Field(
         default="http://localhost:3010,http://127.0.0.1:3010,http://localhost:8000,http://127.0.0.1:8000",
@@ -46,17 +47,16 @@ class Config(BaseSettings):
                     f"不允许在开发模式下监听非本地地址 {self.host}:{self.port}"
                     # todo 考虑任何情况下都不允许监听非本地地址, 必须使用 reverse proxy
                 )
-            if not self.api_key_:
-                self.api_key_ = "test"
+            if not self.api_key:
+                self.api_key = "test"
             if not self.safe_dirs:
                 self.safe_dirs = "~"
 
         # 验证必需配置
-        if not self.api_key_:
+        if not self.api_key:
             raise ValueError("必须设置环境变量 MDCX_API_KEY")
         if not self.safe_dirs:
             raise ValueError("必须设置环境变量 MDCX_SAFE_DIRS")
-        self.api_key = self.api_key_
         return self
 
     @cached_property

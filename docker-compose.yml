@@ -1,25 +1,33 @@
+# 飞牛 fnOS / 通用 x86_64 NAS 单容器部署模板（无旁挂代理）
+# 如需自带 Mihomo 轻量代理（无需折腾 NAS 全局梯子），请改用：deploy/docker-compose.fnos-with-mihomo.yml
+
 services:
   mdcx:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: mdcx-web:latest
+    image: ghcr.io/buyu04077/mdcx:latest
+    # 如需本地源码构建，取消下方 build 注释：
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: mdcx
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       - TZ=Asia/Shanghai
-      - MDCX_HOST=0.0.0.0
-      - MDCX_PORT=8000
-      # 请务必修改为你自己的强密钥（登录 WebUI 时输入）
+      # 飞牛 fnOS 宿主机用户权限（SSH 执行 `id` 查看，首个管理员通常为 1000 / 1000）
+      - PUID=1000
+      - PGID=1000
+      - UMASK=002
+      # 请务必修改为你自己的强密钥（打开 WebUI 时输入）
       - MDCX_API_KEY=change-me-to-a-strong-key
-      # 允许 WebUI 访问的容器内目录（逗号分隔）；如全部通过 WebDAV 访问保持 /media 即可
+      # 单目录持久化根目录（配置、历史库、WebDAV 源、userdata 统一落盘至此）
+      - MDCX_DATA_DIR=/data
+      # 允许 WebUI 访问的容器内目录（逗号分隔）
       - MDCX_SAFE_DIRS=/media
-      # 生产环境跨域白名单（同源访问 8000 端口无需修改）
-      - MDCX_CORS_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+      # 允许局域网 IP 或反代域名直接访问 WebUI
+      - MDCX_CORS_ORIGINS=*
     volumes:
-      # 持久化配置、WebDAV 源、SQLite 历史库与成功列表
-      - ./data:/app/userdata
-      # 如需同时管理宿主机/NAS 本地媒体卷，修改左侧宿主机路径
+      # 单目录持久化（升级镜像零数据丢失）
+      - ./data:/data
+      # 替换为飞牛 NAS 实际媒体目录，例如：/vol1/1000/Video:/media
       - ./media:/media

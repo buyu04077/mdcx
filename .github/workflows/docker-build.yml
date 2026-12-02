@@ -1,0 +1,143 @@
+name: Build & Publish Docker Image (linux/amd64)
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      export_tar:
+        description: "同时导出供飞牛 fnOS 本地导入的离线镜像包 (mdcx-linux-amd64.tar.gz)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        run: |
+          IMAGE_NAME="ghcr.io/$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_NAME=${IMAGE_NAME}" >> "${GITHUB_ENV}"
+          echo "Resolved image name: ${IMAGE_NAME}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build linux/amd64 image and load into daemon
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:latest
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test container startup, /health, WebUI & /data persistence
+        run: |
+          set -euo pipefail
+          SMOKE_DATA="${RUNNER_TEMP}/mdcx-smoke-data"
+          SMOKE_MEDIA="${RUNNER_TEMP}/mdcx-smoke-media"
+          mkdir -p "${SMOKE_DATA}" "${SMOKE_MEDIA}"
+
+          docker run -d \
+            --name mdcx-smoke \
+            -p 18000:8000 \
+            -e MDCX_API_KEY=smoke-test-key \
+            -e PUID=1000 \
+            -e PGID=1000 \
+            -e UMASK=002 \
+            -v "${SMOKE_DATA}:/data" \
+            -v "${SMOKE_MEDIA}:/media" \
+            "${IMAGE_NAME}:latest"
+
+          cleanup() {
+            echo "=== Container logs ==="
+            docker logs mdcx-smoke || true
+            docker rm -f mdcx-smoke || true
+            sudo rm -rf "${SMOKE_DATA}" "${SMOKE_MEDIA}" || true
+          }
+          trap cleanup EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18000/health; then
+              echo ""
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "ERROR: /health did not respond within 30s" >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+          # 验证 SPA 首页可访问
+          curl -fsS http://127.0.0.1:18000/ | grep -qi "<html"
+
+          # 验证 MDCX_DATA_DIR=/data 单目录持久化文件已以 UID 1000:1000 落盘
+          docker exec mdcx-smoke test -f /data/config.json
+          docker exec mdcx-smoke test -f /data/MDCx.config
+          docker exec mdcx-smoke test -d /data/userdata
+          OWNER="$(docker exec mdcx-smoke stat -c '%u:%g' /data/config.json)"
+          echo "Smoke test passed! /data/config.json owner=${OWNER}"
+          test "${OWNER}" = "1000:1000"
+          docker exec mdcx-smoke ls -la /data
+
+      - name: Export offline image archive for fnOS local import
+        if: github.event_name != 'workflow_dispatch' || inputs.export_tar
+        run: |
+          docker save "${IMAGE_NAME}:latest" | gzip > mdcx-linux-amd64.tar.gz
+          ls -lh mdcx-linux-amd64.tar.gz
+
+      - name: Upload offline image artifact (mdcx-linux-amd64.tar.gz)
+        if: github.event_name != 'workflow_dispatch' || inputs.export_tar
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdcx-linux-amd64-image
+          path: mdcx-linux-amd64.tar.gz
+          retention-days: 14
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified image tags to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

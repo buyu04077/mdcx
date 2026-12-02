@@ -276,11 +276,28 @@ def get_success_list() -> None:
     signal.view_success_file_settext.emit(f"查看 ({len(Flags.success_list)})")
 
 
-async def movie_lists(ignore_dirs: list[Path], media_type: list[str], movie_path: Path) -> list[Path]:
+async def movie_lists(
+    ignore_dirs: list[Path],
+    media_type: list[str],
+    movie_path: Path,
+    *,
+    drain_enabled: bool = False,
+) -> list[Path]:
     start_time = time.time()
-    total = []
+    total: list[Path] = []
     skip_list = ["skip", ".skip", ".ignore"]
     not_skip_success = NoEscape.SKIP_SUCCESS_FILE not in manager.config.no_escape
+    media_exts = {ext.lower() for ext in media_type}
+    skip_small_enabled = (
+        NoEscape.NO_SKIP_SMALL_FILE not in manager.config.no_escape and float(manager.config.file_size) > 0
+    )
+    min_size_bytes = int(float(manager.config.file_size) * 1024 * 1024) if skip_small_enabled else 0
+    ignore_resolved: set[Path] = set()
+    for d in ignore_dirs:
+        try:
+            ignore_resolved.add(d.resolve())
+        except Exception:
+            ignore_resolved.add(d)
 
     signal.show_traceback_log("🔎 遍历待刮削目录....")
 
@@ -288,9 +305,17 @@ async def movie_lists(ignore_dirs: list[Path], media_type: list[str], movie_path
         i = 100
         skip = 0
         skip_repeat_softlink = 0
+        skipped_small = 0
+        deleted_small = 0
+        temp_total: set[Path] = set()
         for root, dirs, files in movie_path.walk(top_down=True):
             for d in dirs.copy():
-                if root / d in ignore_dirs or "behind the scenes" in d:
+                child_dir = root / d
+                try:
+                    child_resolved = child_dir.resolve()
+                except Exception:
+                    child_resolved = child_dir
+                if child_dir in ignore_dirs or child_resolved in ignore_resolved or "behind the scenes" in d:
                     dirs.remove(d)
 
             # 文件夹是否存在跳过文件
@@ -322,8 +347,7 @@ async def movie_lists(ignore_dirs: list[Path], media_type: list[str], movie_path
                         continue
 
                     # 添加文件
-                    temp_total = []
-                    if file_ext.lower() in media_type:
+                    if file_ext.lower() in media_exts:
                         if os.path.islink(path):
                             real_path = path.readlink()
                             # 清理失效的软链接文件
@@ -339,14 +363,31 @@ async def movie_lists(ignore_dirs: list[Path], media_type: list[str], movie_path
                                 delete_file_sync(path)
                                 continue
                             else:
-                                temp_total.append(real_path)
+                                temp_total.add(real_path)
 
                         if path in temp_total:
                             skip_repeat_softlink += 1
                             continue
                         else:
-                            temp_total.append(path)
-                        if not_skip_success or path not in Flags.success_list:
+                            temp_total.add(path)
+
+                        # 扫描阶段直接预过滤小于阈值的广告/样片视频（与 WebDAV 模式保持一致）
+                        if min_size_bytes > 0:
+                            try:
+                                file_bytes = path.stat().st_size
+                            except OSError:
+                                file_bytes = None
+                            if file_bytes is not None and file_bytes < min_size_bytes:
+                                skipped_small += 1
+                                if drain_enabled:
+                                    result, error_info = delete_file_sync(path)
+                                    if result:
+                                        deleted_small += 1
+                                    else:
+                                        signal.show_log_text(f" ⚠️ 删除小文件广告视频失败 ({f}): {error_info}")
+                                continue
+
+                        if not_skip_success or drain_enabled or path not in Flags.success_list:
                             total.append(path)
                         else:
                             skip += 1
@@ -364,20 +405,25 @@ async def movie_lists(ignore_dirs: list[Path], media_type: list[str], movie_path
                 f"Skip successfully scraped ({skip}) repeat softlink ({skip_repeat_softlink})! "
                 f"({get_used_time(start_time)}s)... Still searching, please wait... \u3000"
             )
-        return total, skip, skip_repeat_softlink
+        return total, skip, skip_repeat_softlink, skipped_small, deleted_small
 
-    total, skip, skip_repeat_softlink = await asyncio.to_thread(task)
+    total, skip, skip_repeat_softlink, skipped_small, deleted_small = await asyncio.to_thread(task)
 
     total.sort()
-    signal.show_traceback_log(
-        f"🎉 Done!!! Found ({len(total)})! "
-        f"Skip successfully scraped ({skip}) repeat softlink ({skip_repeat_softlink})! "
-        f"({get_used_time(start_time)}s) \u3000"
-    )
+    summary_parts = [f"待刮削 {len(total)} 部"]
+    if skip:
+        summary_parts.append(f"跳过历史成功 {skip} 部")
+    if skip_repeat_softlink:
+        summary_parts.append(f"跳过重复软链 {skip_repeat_softlink} 个")
+    if skipped_small:
+        min_mb = manager.config.file_size
+        if deleted_small:
+            summary_parts.append(f"预过滤并直接删除 <{min_mb}MB 广告/样片 {deleted_small} 个")
+        else:
+            summary_parts.append(f"预过滤跳过 <{min_mb}MB 广告/样片 {skipped_small} 个")
+    signal.show_traceback_log(f"🎉 扫描完成：{' · '.join(summary_parts)}（{get_used_time(start_time)}s）")
     signal.show_log_text(
-        f"    Done!!! Found ({len(total)})! "
-        f"Skip successfully scraped ({skip}) repeat softlink ({skip_repeat_softlink})! "
-        f"({get_used_time(start_time)}s) \u3000"
+        f" 🔎 本地目录扫描完成 ({movie_path})：{' · '.join(summary_parts)}（{get_used_time(start_time)}s）"
     )
     return total
 
@@ -391,15 +437,47 @@ async def get_movie_list(file_mode: FileMode, movie_path: Path, ignore_dirs: lis
             signal.show_log_text(f" 🖥 Movie path: {movie_path}")
             signal.show_log_text(" 🔎 Searching all videos, Please wait...")
             signal.set_label_file_path.emit(f"正在遍历待刮削视频目录中的所有视频，请等待...\n {movie_path}")
+            from ..config.extend import get_movie_path_setting
+
+            path_setting = get_movie_path_setting(movie_path)
+            try:
+                movie_resolved = movie_path.resolve()
+            except Exception:
+                movie_resolved = movie_path
+            protected_outputs: list[Path] = []
+            for protected in (path_setting.success_folder, path_setting.failed_folder):
+                try:
+                    prot_resolved = protected.resolve()
+                except Exception:
+                    prot_resolved = protected
+                if prot_resolved != movie_resolved and protected not in protected_outputs:
+                    protected_outputs.append(protected)
+
             if (
                 NoEscape.FOLDER in manager.config.no_escape
                 or manager.config.main_mode == 3
                 or manager.config.main_mode == 4
             ):
-                ignore_dirs = []
+                effective_ignore_dirs = protected_outputs
+            else:
+                effective_ignore_dirs = list(ignore_dirs)
+                for p in protected_outputs:
+                    if p not in effective_ignore_dirs:
+                        effective_ignore_dirs.append(p)
+
+            drain_enabled = (
+                bool(manager.config.drain_source_dir)
+                and manager.config.main_mode not in (3, 4)
+                and manager.config.soft_link == 0
+            )
             try:
                 # 获取所有需要刮削的影片列表
-                movie_list = await movie_lists(ignore_dirs, manager.config.media_type, movie_path)
+                movie_list = await movie_lists(
+                    effective_ignore_dirs,
+                    manager.config.media_type,
+                    movie_path,
+                    drain_enabled=drain_enabled,
+                )
             except Exception:
                 signal.show_traceback_log(traceback.format_exc())
                 signal.show_log_text(traceback.format_exc())

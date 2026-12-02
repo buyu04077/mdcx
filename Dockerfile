@@ -2,7 +2,7 @@
 FROM node:22-alpine AS ui-builder
 
 WORKDIR /app/ui
-RUN corepack enable
+RUN npm install -g pnpm@10
 
 COPY ui/package.json ui/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
@@ -16,35 +16,47 @@ FROM python:3.13-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    MDCX_DATA_DIR=/data \
     MDCX_HOST=0.0.0.0 \
     MDCX_PORT=8000 \
     MDCX_SAFE_DIRS=/media \
+    MDCX_CORS_ORIGINS=* \
+    PUID=1000 \
+    PGID=1000 \
+    UMASK=002 \
     TZ=Asia/Shanghai
 
 WORKDIR /app
 
-# 安装最小运行依赖（含 tzdata 与 ffmpeg 用于视频分辨率兜底）
+# 安装最小运行依赖（ca-certificates 证书、tzdata 时区、gosu 用于 PUID/PGID 降权）
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     tzdata \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 # 安装 uv 以秒级复现锁定依赖
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY mdcx/ ./mdcx/
 COPY resources/ ./resources/
 COPY server.py ./
+COPY docker/entrypoint.sh /app/docker/entrypoint.sh
 COPY --from=ui-builder /app/ui/dist ./ui/dist
 
-RUN mkdir -p /app/userdata /media
+# 消除 Windows 仓库换行符风险（CRLF -> LF）并预建持久化与媒体挂载目录
+RUN sed -i 's/\r$//' /app/docker/entrypoint.sh \
+    && chmod +x /app/docker/entrypoint.sh \
+    && mkdir -p /data /media
+
+VOLUME ["/data", "/media"]
 
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')" || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD /app/.venv/bin/python -c 'import os, urllib.request; urllib.request.urlopen("http://127.0.0.1:" + os.environ.get("MDCX_PORT", "8000") + "/health", timeout=4)' || exit 1
 
-CMD [".venv/bin/uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["/app/docker/entrypoint.sh"]

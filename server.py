@@ -61,6 +61,11 @@ def create_app() -> FastAPI:
 
     app.include_router(api)
 
+    @app.get("/health", include_in_schema=False)
+    async def healthcheck():
+        """无鉴权轻量健康检查端点（供 Docker HEALTHCHECK / 反代探活使用）"""
+        return {"status": "ok", "version": "2.0.0"}
+
     ui_dist = Path("ui/dist").resolve()
     if ui_dist.is_dir():
         static_dir = ui_dist / "static"

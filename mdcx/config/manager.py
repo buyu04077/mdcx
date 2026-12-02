@@ -3,7 +3,7 @@ import os
 import os.path
 from pathlib import Path
 
-from ..consts import MAIN_PATH, MARK_FILE
+from ..consts import DATA_DIR_ENV, DATA_ROOT, MARK_FILE
 from .computed import Computed
 from .models import Config
 from .v1 import ConfigV1, load_v1
@@ -11,11 +11,23 @@ from .v1 import ConfigV1, load_v1
 
 class ConfigManager:
     def __init__(self):
+        if DATA_DIR_ENV:
+            DATA_ROOT.mkdir(parents=True, exist_ok=True)
         if not MARK_FILE.is_file():  # 标记文件不存在
-            self.path = MAIN_PATH / "config.json"  # 默认配置文件路径
+            self.path = DATA_ROOT / "config.json"  # 默认配置文件路径
         else:
-            self._path = Path(self.read_mark_file())
-            self.data_folder, self.file = self._path.parent, self._path.name
+            raw_mark = self.read_mark_file()
+            saved = Path(raw_mark)
+            is_foreign_windows_path = os.name != "nt" and (
+                "\\" in raw_mark or (len(raw_mark) >= 2 and raw_mark[1] == ":")
+            )
+            if DATA_DIR_ENV and (is_foreign_windows_path or not saved.parent.is_dir()):
+                # 容器/迁移场景下若 MDCx.config 仍残留旧宿主机路径（如 Windows 盘符），自动重定向到 DATA_ROOT
+                fallback_name = raw_mark.replace("\\", "/").rsplit("/", 1)[-1] or "config.json"
+                self.path = DATA_ROOT / fallback_name
+            else:
+                self._path = saved
+                self.data_folder, self.file = self._path.parent, self._path.name
         if not os.path.exists(self._path):  # 配置文件不存在, 写入默认值
             if self._path.suffix == ".ini":
                 self.path = self._path.with_suffix(".json")
@@ -69,10 +81,12 @@ class ConfigManager:
         return errors
 
     def save(self):
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(self.config.model_dump_json(indent=2), encoding="UTF-8")
 
     def reset(self):
         """写入默认配置"""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(Config().model_dump_json(indent=2), encoding="UTF-8")
 
     def list_configs(self) -> list[str]:

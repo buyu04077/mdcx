@@ -1,3 +1,4 @@
+import os
 import platform
 import sys
 from pathlib import Path
@@ -46,4 +47,10 @@ if IS_PYINSTALLER:
     else:
         MAIN_PATH = Path("").resolve()
 
-MARK_FILE = MAIN_PATH / "MDCx.config"
+# Docker / NAS 单目录持久化支持：设置 MDCX_DATA_DIR（如 /data）后，
+# MDCx.config、config.json、webdav_profiles.json、mdcx_history.db 与 userdata/ 全部统一落盘到该目录。
+# 未设置时与原有 Windows / 本地开发路径（MAIN_PATH）100% 一致。
+DATA_DIR_ENV = os.environ.get("MDCX_DATA_DIR", "").strip()
+DATA_ROOT = Path(DATA_DIR_ENV).expanduser().resolve() if DATA_DIR_ENV else MAIN_PATH
+
+MARK_FILE = DATA_ROOT / "MDCx.config"

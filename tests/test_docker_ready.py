@@ -1,0 +1,183 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mdcx.base.file import get_movie_list
+from mdcx.config.enums import NoEscape
+from mdcx.config.manager import manager
+from mdcx.models.enums import FileMode
+from mdcx.models.flags import Flags
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_mdcx_data_dir_redirects_all_persistent_files(tmp_path: Path):
+    """设置 MDCX_DATA_DIR 时，配置、标记文件、数据库、WebDAV 与 userdata 全部统一落盘到该目录。"""
+    data_dir = tmp_path / "nas_data"
+    media_dir = tmp_path / "nas_media"
+    media_dir.mkdir(parents=True)
+
+    env = os.environ.copy()
+    env.pop("MDCX_DEV", None)
+    env["MDCX_DATA_DIR"] = str(data_dir)
+    env["MDCX_API_KEY"] = "unit-test-secret"
+    env["MDCX_SAFE_DIRS"] = str(media_dir)
+    env["MDCX_HOST"] = "0.0.0.0"
+    env["MDCX_CORS_ORIGINS"] = "*"
+
+    script = (
+        "import server; "
+        "from mdcx.consts import DATA_ROOT, MARK_FILE; "
+        "from mdcx.config.manager import manager; "
+        "from mdcx.config.resources import resources; "
+        "from mdcx.storage.history_db import history_db; "
+        "from mdcx.storage.registry import webdav_registry; "
+        "from mdcx.server.config import settings; "
+        "assert settings.data_dir == str(DATA_ROOT); "
+        "assert settings.api_key == 'unit-test-secret'; "
+        "assert settings.host == '0.0.0.0'; "
+        "assert MARK_FILE == DATA_ROOT / 'MDCx.config'; "
+        "assert manager.path == DATA_ROOT / 'config.json'; "
+        "assert manager.data_folder == DATA_ROOT; "
+        "assert history_db.db_path == DATA_ROOT / 'mdcx_history.db'; "
+        "assert webdav_registry.store_path == DATA_ROOT / 'webdav_profiles.json'; "
+        "assert resources.u('success.txt').parent == DATA_ROOT / 'userdata'; "
+        "assert server.app is not None; "
+        "print('OK')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "OK" in proc.stdout
+    assert (data_dir / "MDCx.config").is_file()
+    assert (data_dir / "config.json").is_file()
+    assert (data_dir / "userdata").is_dir()
+
+
+def test_mdcx_data_dir_recovers_stale_mark_file(tmp_path: Path):
+    """迁移旧宿主机 MDCx.config（指向不存在目录）到容器 /data 时，自动回落到 DATA_ROOT 下同名配置。"""
+    data_dir = tmp_path / "migrated_data"
+    data_dir.mkdir(parents=True)
+    # 模拟从其它机器复制过来的 MDCx.config，其中指向不存在的旧绝对路径
+    stale_mark = tmp_path / "nonexistent_old_host_dir" / "custom_nas.json"
+    (data_dir / "MDCx.config").write_text(str(stale_mark), encoding="utf-8")
+
+    env = os.environ.copy()
+    env["MDCX_DATA_DIR"] = str(data_dir)
+    script = (
+        "from mdcx.consts import DATA_ROOT; "
+        "from mdcx.config.manager import manager; "
+        "assert manager.path == DATA_ROOT / 'custom_nas.json', manager.path; "
+        "assert manager.path.is_file(); "
+        "print('RECOVERED')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "RECOVERED" in proc.stdout
+    assert (data_dir / "custom_nas.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_local_scan_prefilters_small_ads_and_protects_success_folder(tmp_path: Path):
+    """本地 /media 扫描：预过滤并删除广告小视频、嵌套成功目录防循环、drain 模式下不漏删历史成功视频。"""
+    source_dir = tmp_path / "incoming"
+    nested_ad_dir = source_dir / "pack_a"
+    success_dir = source_dir / "JAV_output"
+    nested_ad_dir.mkdir(parents=True)
+    success_dir.mkdir(parents=True)
+
+    ad_video = nested_ad_dir / "promo_ad.mp4"
+    ad_video.write_bytes(b"0" * (200 * 1024))  # 200 KB (< 1 MB)
+
+    real_video = nested_ad_dir / "ABC-123.mp4"
+    real_video.write_bytes(b"1" * (2 * 1024 * 1024))  # 2 MB (>= 1 MB)
+
+    already_scraped = success_dir / "DONE-999.mp4"
+    already_scraped.write_bytes(b"2" * (2 * 1024 * 1024))
+
+    orig_cfg = manager.config.model_copy(deep=True)
+    orig_success_list = set(Flags.success_list)
+    try:
+        manager.config.media_path = str(source_dir)
+        manager.config.success_output_folder = str(success_dir)
+        manager.config.file_size = 1.0  # 1 MB 阈值
+        manager.config.main_mode = 1
+        manager.config.soft_link = 0
+        # 故意开启 NoEscape.FOLDER + SKIP_SUCCESS_FILE，验证保护逻辑依然生效
+        manager.config.no_escape = [NoEscape.FOLDER, NoEscape.SKIP_SUCCESS_FILE]
+
+        # 场景 1：drain_source_dir = False -> 仅跳过广告小视频，不删除；嵌套成功目录被保护；历史成功文件跳过
+        manager.config.drain_source_dir = False
+        Flags.success_list = {real_video}
+        found_skip = await get_movie_list(FileMode.Default, source_dir, [])
+        assert found_skip == []
+        assert ad_video.exists()
+        assert already_scraped.exists()
+
+        # 场景 2：drain_source_dir = True -> 直接删除广告小视频；保留正式视频进入队列；嵌套成功目录仍被保护
+        manager.config.drain_source_dir = True
+        found_drain = await get_movie_list(FileMode.Default, source_dir, [])
+        assert found_drain == [real_video]
+        assert not ad_video.exists()
+        assert already_scraped.exists()
+    finally:
+        manager.config = orig_cfg
+        Flags.success_list = orig_success_list
+
+
+def test_health_endpoint_without_api_key():
+    """/health 端点无需 X-API-KEY 鉴权，直接返回 200 OK 供 Docker HEALTHCHECK 使用。"""
+    import server
+
+    client = TestClient(server.app)
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+
+
+def test_docker_and_fnos_deploy_artifacts_present_and_clean():
+    """校验飞牛 fnOS 部署模板、entrypoint 脚本、Dockerfile 与 GitHub Actions 工作流关键配置完整。"""
+    dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "MDCX_DATA_DIR=/data" in dockerfile
+    assert "gosu" in dockerfile
+    assert "sed -i 's/\\r$//' /app/docker/entrypoint.sh" in dockerfile
+    assert "/health" in dockerfile
+
+    entrypoint = (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert entrypoint.startswith("#!/bin/sh")
+    assert 'exec gosu "$PUID:$PGID"' in entrypoint
+    assert 'chown -R "$PUID:$PGID" "$MDCX_DATA_DIR"' in entrypoint
+
+    compose_mihomo = (REPO_ROOT / "deploy" / "docker-compose.fnos-with-mihomo.yml").read_text(encoding="utf-8")
+    assert "metacubex/mihomo:latest" in compose_mihomo
+    assert "ghcr.io/buyu04077/mdcx:latest" in compose_mihomo
+    assert "MDCX_DATA_DIR=/data" in compose_mihomo
+
+    mihomo_example = (REPO_ROOT / "deploy" / "mihomo" / "config.example.yaml").read_text(encoding="utf-8")
+    assert "mixed-port: 7890" in mihomo_example
+    assert "geodata-mode: false" in mihomo_example
+    assert "replace-with-your-clash-subscription-url" in mihomo_example
+
+    workflow = (REPO_ROOT / ".github" / "workflows" / "docker-build.yml").read_text(encoding="utf-8")
+    assert "linux/amd64" in workflow
+    assert "mdcx-linux-amd64.tar.gz" in workflow
+    assert "actions/upload-artifact@v4" in workflow
+    assert "ghcr.io" in workflow
