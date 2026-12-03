@@ -6,50 +6,68 @@
 ![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?style=flat&logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat)
 
-基于 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 深度现代化重构的 **纯 WebUI + Docker / NAS 容器化版本**（重点适配 **飞牛 fnOS** 及各类 x86_64 NAS / Linux 服务器）。移除了旧版桌面 GUI 依赖，改为单容器开箱即用的 FastAPI 后端 + React 19 现代化前端，支持本地磁盘卷直挂与原生 WebDAV 双模式高效刮削整理。
+基于 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 重构的 **纯 WebUI + Docker / NAS 容器化版本**（重点适配 **飞牛 fnOS** 及各类 x86_64 NAS / Linux 服务器）。移除了旧版桌面 GUI 依赖，采用 FastAPI 后端 + React 19 现代化前端单容器打包，支持 **本地磁盘卷直挂 `/media`** 与 **原生 WebDAV** 双模高效刮削整理。
 
 ---
 
-## ✨ 全新 WebUI 与核心改动
+## 🖼️ 全新 WebUI 界面预览
 
-### 1. 全新现代化 WebUI（React 19 + MUI）
-- **全宽工作台与检视抽屉**：直观展示刮削进度、成功/失败队列与影片元数据，点击条目侧滑查看封面与详情；支持明暗主题切换与隐私「无图模式」。
-- **常用精简 / 专家全量双模式设置**：常用高频选项聚合为卡片化配置，降低上手门槛；同时保留全量专家参数与多套配置方案管理。
-- **可视化命名模板编辑器**：所见即所得配置目录与文件命名规则（如 `actor/number`），实时预览最终路径。
-- **清爽可折叠的实时日志终端**：
-  - 按影片聚合折叠详细日志，支持 `全部 / 成功 / 错误 / 提示 / Emby / 网络` 分类筛选与关键词搜索；
-  - 进度条、顶部按钮与日志百分比统一按**真实已完成数**同步，高并发下不再虚标或提前跳 100%；
-  - 静默候选封面/预告片 `HEAD` 探测的无效刷屏，并完整呈现所有站点的真实失败原因；
-  - 刷新页面自动保持登录态并回放实时进度与日志快照，原生支持 `8000` 端口 SPA 任意子路由刷新。
+### 1. 工作台（全宽队列 · 定时巡检 · 任务历史）
+全宽刮削队列与状态总览，支持一键切换明暗主题、隐私「无图模式」、SQLite 任务历史回溯，以及点击任意影片滑出右侧检视抽屉（刷新网页自动回放进度与队列快照）。
 
-### 2. 存储与目录工作流升级
-- **本地卷直挂 `/media`（推荐）**：直接挂载 NAS 本地媒体卷，整理移动走 Linux 内核同盘原子 `rename`，毫秒级完成、零网络拷贝开销。
-- **原生异步 WebDAV 引擎**：内置 WebDAV 多存储源管理、远程文件浏览/预览，以及 NAS 服务端零流量 `MOVE` 整理。
-- **多目录刮削与极简源目录清理**：
-  - 支持同时勾选多个待刮削目录；
-  - 开启「刮削完成后清理源目录」后：成功影片移入成品库，扫描阶段自动预过滤并直接删除小于阈值（如 `< 100MB`）的广告/样片小视频，**刮削失败的视频以单独文件扁平保留在原待刮削目录根部**（不再创建独立失败目录），其余杂文件与空子目录全部自动清理。
+![工作台界面](docs/screenshots/01-workbench.png)
 
-### 3. Emby 联动与无人值守
-- **Emby 刷库与演员头像自动补全**：刮削完成后自动触发 Emby 媒体库刷新并补全缺失演员头像，支持 **Graphis 高清写真** 与 Gfriends 兜底；仅过滤真实演员（`PersonTypes=Actor`）避免导演噪音，且 Emby 通信强制直连不走代理。
-- **定时巡检与 SQLite 历史回溯**：内置轻量异步定时自动巡检调度器，所有历史刮削任务与明细持久化至 SQLite 数据库，随时可查。
+### 2. 实时日志终端（按影片折叠 · 分类筛选 · 真实报错）
+每部影片的详细日志自动聚合折叠，支持 `全部 / 成功 / 错误 / 跳过 / Emby / 网络` 分类筛选与搜索；进度条统一按真实已完成数推进，预过滤并直删广告小视频汇总一行展示，静默候选封面 `HEAD` 探测刷屏，多站点失败时完整呈现各站点真实原因。
 
-### 4. 容器化与高并发稳定性加固
-- **单目录持久化（`MDCX_DATA_DIR=/data`）**：配置文件、方案指针、SQLite 历史库、WebDAV 源配置与 `userdata/` 统一落盘到 `/data`，升级镜像或删除容器重建**零数据丢失**。
-- **宿主机权限映射**：内置 `gosu` 支持 `PUID` / `PGID` / `UMASK`，启动时仅修正 `/data` 属主、不触碰海量 `/media` 文件。
-- **高并发防卡死**：彻底修复同番号并发失败死锁、间歇刮削 `0` 秒门控卡顿与单文件无限阻塞（新增单文件超时兜底）。
-- **无 Chrome 自动平滑降级**：精简容器内未安装 Chrome 时，默认开启浏览器的站点（如 `dmm`）自动平滑降级为 HTTP 请求，不再因缺浏览器直接崩溃。
+![实时日志界面](docs/screenshots/04-logs.png)
+
+### 3. 文件管理（本地挂载卷 & 原生 WebDAV 多源）
+统一浏览与管理容器本地卷 `/media` 和多套 NAS WebDAV 存储源，支持一键加入多选待刮削目录、指定整理成功目录、在线新建/编辑/删除及服务端零流量 `MOVE`。
+
+![文件管理界面](docs/screenshots/02-files.png)
+
+### 4. 偏好设置（精简卡片模式 · 目录工作流 · 定时巡检）
+提供「常用精简设置 / 全部专家设置」双模式与多方案切换；集成多选待刮削目录、**「成功移入成品库、失败视频单文件平铺保留在原目录根部、其余杂文件与空子目录自动删除」** 极简清理流，以及内置 NAS 无人值守定时巡检调度器。
+
+![偏好设置界面](docs/screenshots/06-settings.png)
+
+### 5. 可视化目录 / 文件命名模板编辑器（所见即所得）
+下拉选择常用预设或点击 24 个字段变量积木自由拼接，实时预览落盘路径、配套 NFO / 封面文件名与 Emby 标题。
+
+![可视化命名模板编辑器](docs/screenshots/07-naming-editor.png)
+
+### 6. 工具箱（单文件补刮 · 软链接 · 缺失查询 · Emby 联动）
+整合单文件精准补刮、网盘软链接助手、演员缺失番号查询、目录清理与字幕匹配，以及 Emby 刷库与 **Graphis 高清写真 / Gfriends 演员头像**自动补全（仅针对真实演员过滤导演噪音，且 Emby 请求默认直连不走代理）。
+
+![工具箱界面](docs/screenshots/03-tool.png)
+
+### 7. 网络状态与连通性检测
+顶部直观展示当前代理、超时与重试参数，内置 66 个数据源测试地址与自定义域名测通，支持单点、核心组与全量并发检测。
+
+![网络状态与连通性检测界面](docs/screenshots/05-network.png)
+
+---
+
+## ⚙️ 容器化与引擎核心加固
+
+- **单目录持久化（`MDCX_DATA_DIR=/data`）**：配置文件、方案指针、SQLite 历史库、WebDAV 配置与 `userdata/` 统一落盘到 `/data`，升级镜像或删除容器重建**零数据丢失**。
+- **宿主机权限映射**：内置 `gosu` 支持 `PUID` / `PGID` / `UMASK`，启动时仅修正 `/data` 属主、绝不递归触碰海量 `/media` 媒体文件。
+- **高并发稳定性**：根治同番号并发失败死锁、间歇刮削 `0` 秒门控卡顿与单文件无限阻塞（内置单文件超时兜底）。
+- **无 Chrome 自动平滑降级**：精简容器内无 Chrome 时，`dmm` 等站点自动降级为 HTTP 请求，不再因缺浏览器直接崩溃。
+- **原生 8000 端口托管**：集成生产构建产物与 SPA History 回退，刷新任意子路由均正常访问，内置无鉴权健康检查 `GET /health`。
 
 ---
 
 ## 🐳 Docker 快速部署（推荐）
 
-镜像已托管于 GitHub Container Registry（公开镜像，无需登录即可拉取）：
+镜像已托管于 GitHub Container Registry（**公开镜像，免登录拉取**）：
 - **在线镜像**：`ghcr.io/buyu04077/mdcx:latest`（架构：`linux/amd64`）
-- **离线镜像包**：如 NAS 无法直接拉取 `ghcr.io`，可前往本仓库 [GitHub Actions](https://github.com/buyu04077/mdcx/actions) 点进最新一次绿色构建，在页面底部 **Artifacts** 下载 `mdcx-linux-amd64-image`（解压得到 `mdcx-linux-amd64.tar.gz`）后在 NAS 中本地导入。
+- **离线镜像包**：如 NAS 无梯子拉不动 `ghcr.io`，前往 [GitHub Actions](https://github.com/buyu04077/mdcx/actions) 点进最新绿色构建，在页面底部 **Artifacts** 下载 `mdcx-linux-amd64-image`（解压得 `mdcx-linux-amd64.tar.gz`）后在 NAS 中本地导入。
 
-### 方式一：Docker Compose 部署（通用 x86_64 NAS / Linux）
+### Docker Compose 一键部署
 
-新建项目目录（如 `mdcx`）并创建子目录 `data`，在目录内新建 `docker-compose.yml`（可参考仓库根目录的 [docker-compose.yml](docker-compose.yml)）：
+新建项目目录（如 `mdcx`）并创建子目录 `data`，在目录内新建 `docker-compose.yml`（同步见 [docker-compose.yml](docker-compose.yml)）：
 
 ```yaml
 services:
@@ -86,9 +104,9 @@ services:
 docker compose up -d
 ```
 
-启动后浏览器访问 `http://<你的NAS_IP>:8000`，输入 `MDCX_API_KEY` 即可进入 WebUI。
+浏览器访问 `http://<你的NAS_IP>:8000`，输入 `MDCX_API_KEY` 即可使用。
 
-> **飞牛 fnOS 图形化部署**：请直接参考详细图文流程 [deploy/FNOS_DOCKER_GUIDE.md](deploy/FNOS_DOCKER_GUIDE.md)。
+> **飞牛 fnOS 图形化部署详细步骤**：见 [deploy/FNOS_DOCKER_GUIDE.md](deploy/FNOS_DOCKER_GUIDE.md)。
 
 ---
 
@@ -108,7 +126,7 @@ docker compose up -d
 
 ### 持久化目录结构（`./data` → `/data`）
 
-所有运行数据均集中保存在宿主机的 `./data` 目录中，**删除容器、升级镜像或重建 Compose 均会自动继承，不会丢失任何配置与记录**：
+删除容器、升级镜像或重建 Compose 均会自动读取 `./data`，不会丢失任何配置与记录：
 
 ```text
 data/
@@ -124,9 +142,9 @@ data/
 ### 容器网络代理配置提示
 
 如果在 NAS 上运行了代理容器（如 Mihomo / Clash）：
-1. **推荐同网络直连**：将 `mdcx` 加入代理容器所在的自定义 Docker 网络（在 Compose 中添加 `networks`），然后在 MDCx WebUI **设置 → 网络** 开启代理，地址填写 `http://<代理容器名>:<端口>`（例如 `http://mihomo:7890`）。
+1. **推荐同网络直连**：将 `mdcx` 加入代理容器所在的自定义 Docker 网络（在 Compose 中配置 `networks`），然后在 MDCx WebUI **偏好设置 → 网络** 开启代理，地址填 `http://<代理容器名>:<端口>`（如 `http://mihomo:7890`）。
 2. **或走宿主机局域网 IP**：代理开启 `allow-lan: true` 并映射端口后，填写 `http://<NAS局域网IP>:<端口>`。
-3. ⚠️ **切勿填写 `127.0.0.1`**（在容器内部 `127.0.0.1` 指向的是 `mdcx` 容器自身）。
+3. ⚠️ **切勿填写 `127.0.0.1`**（容器内 `127.0.0.1` 指向的是 `mdcx` 自身）。
 
 ---
 
@@ -136,7 +154,7 @@ data/
   ```bash
   docker compose pull && docker compose up -d
   ```
-- **飞牛 fnOS 图形化更新**：在 **Docker → 本地镜像** 更新或重新拉取 `ghcr.io/buyu04077/mdcx:latest`（或删除旧容器与旧镜像后），回到 **Compose** 重新构建/启动即可。
+- **飞牛 fnOS 图形化更新**：在 **Docker → 本地镜像** 拉取或更新 `ghcr.io/buyu04077/mdcx:latest`（或停止删除旧容器与旧镜像后），回到 **Compose** 重新构建/启动即可。
 
 ---
 
@@ -145,16 +163,16 @@ data/
 环境要求：**Python >= 3.13.4**（推荐 `uv`）、**Node.js >= 22**（`pnpm 10`）。
 
 ```bash
-# 1. 安装后端依赖并启动开发服务器（默认监听 localhost:8000，开发密钥为 test）
+# 1. 启动后端开发服务（默认监听 localhost:8000，开发密钥为 test）
 uv sync
 MDCX_DEV=true uv run uvicorn server:app --host localhost --port 8000
 
-# 2. 启动前端 WebUI 开发服务器（新开终端）
+# 2. 启动前端 WebUI 开发服务（新开终端）
 cd ui
 pnpm install
 pnpm dev
 
-# 3. 构建前端生产静态产物（输出至 ui/dist，由 8000 端口直接托管）
+# 3. 构建前端生产产物（输出至 ui/dist，由 8000 端口直接托管）
 pnpm build
 
 # 4. 运行自动化单元测试

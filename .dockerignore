@@ -18,4 +18,5 @@ Log/
 tests/
 dev/
 deploy/
+docs/
 *.tar.gz
