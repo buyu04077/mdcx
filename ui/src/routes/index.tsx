@@ -35,6 +35,7 @@ import { getCurrentConfigOptions } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
+import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
 import {
   ChevronRightIcon,
   CloseIcon,
@@ -124,6 +125,7 @@ function WorkbenchPage() {
   const [failedDialogOpen, setFailedDialogOpen] = useState(false);
   const [failedItems, setFailedItems] = useState<{ path: string; reason: string }[]>([]);
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -459,6 +461,23 @@ function WorkbenchPage() {
               }}
             >
               {startScrape.isPending ? "正在启动..." : "一键开始刮削"}
+            </Button>
+          )}
+          {!runningNow && (
+            <Button
+              onClick={() => setPreviewDialogOpen(true)}
+              sx={{
+                py: 1.15,
+                px: 2,
+                borderRadius: "14px",
+                bgcolor: "rgba(255,255,255,0.22)",
+                color: "#ffffff",
+                fontWeight: 700,
+                flexShrink: 0,
+                "&:hover": { bgcolor: "rgba(255,255,255,0.32)", color: "#ffffff" },
+              }}
+            >
+              预检校对
             </Button>
           )}
           {remainCount > 0 && !runningNow && (
@@ -1097,6 +1116,15 @@ function WorkbenchPage() {
         open={historyDialogOpen}
         onClose={() => setHistoryDialogOpen(false)}
         onInspectItem={(item) => handleOpenInspector(item)}
+      />
+
+      <ScrapePreviewDialog
+        open={previewDialogOpen}
+        onClose={() => setPreviewDialogOpen(false)}
+        onStarted={() => {
+          setRunning(true);
+          statusQ.refetch();
+        }}
       />
     </Box>
   );

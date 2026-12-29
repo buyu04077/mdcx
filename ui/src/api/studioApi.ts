@@ -622,3 +622,59 @@ export async function apiImportConfig(body: ConfigImportPayload): Promise<Config
   });
   return data;
 }
+
+// ==================== 阶段 2: 刮削前预演 & 人工校对台 ====================
+
+export interface PreviewScrapeItem {
+  path: string;
+  name: string;
+  rel_dir: string;
+  size_bytes: number;
+  size_mb: number;
+  number: string;
+  has_sub: boolean;
+  mosaic_hint: string;
+  resolution_hint: string;
+  too_small: boolean;
+  duplicate_in_library: boolean;
+  library_matches: string[];
+  duplicate_in_batch: boolean;
+  selected: boolean;
+  warnings: string[];
+}
+
+export interface PreviewScrapeResponse {
+  source_dirs: string[];
+  success_folder: string;
+  min_file_size_mb: number;
+  total_found: number;
+  duplicate_in_library: number;
+  duplicate_in_batch: number;
+  missing_number: number;
+  too_small_count: number;
+  items: PreviewScrapeItem[];
+}
+
+export async function apiPreviewScrape(): Promise<PreviewScrapeResponse> {
+  const { data } = await client.post<Ok<PreviewScrapeResponse>, unknown, true>({
+    url: "/api/v1/studio/preview-scrape",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiExecutePreviewScrape(
+  items: { path: string; number: string; original_number: string; url?: string }[],
+): Promise<{ message: string; count: number; mode: string }> {
+  const { data } = await client.post<Ok<{ message: string; count: number; mode: string }>, unknown, true>({
+    url: "/api/v1/studio/execute-preview",
+    body: { items },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
