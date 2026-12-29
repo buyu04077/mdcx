@@ -230,16 +230,18 @@ export function FileBrowser({
       )}
 
       <Box
+        className="no-scrollbar"
         sx={{
           mb: 1.5,
           px: 1.25,
           py: 0.75,
-          borderRadius: 1.5,
-          bgcolor: (theme) => (theme.palette.mode === "dark" ? "#18181c" : "#f4f4f5"),
+          borderRadius: "12px",
+          overflowX: "auto",
+          bgcolor: (theme) => (theme.palette.mode === "dark" ? "#1c2536" : "#f1f5f9"),
           border: (theme) => `1px solid ${theme.palette.divider}`,
         }}
       >
-        <Breadcrumbs aria-label="breadcrumb" sx={{ fontSize: "0.75rem" }}>
+        <Breadcrumbs aria-label="breadcrumb" sx={{ fontSize: "0.75rem", "& .MuiBreadcrumbs-ol": { flexWrap: "nowrap" } }}>
           <Link
             underline="hover"
             color={breadcrumbs.segments.length === 0 ? "text.primary" : "text.secondary"}

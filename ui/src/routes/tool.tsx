@@ -16,7 +16,9 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
+import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -71,6 +73,8 @@ type PickerTarget = "singleFile" | "sourceDir" | "destDir" | "moveSrc" | "moveDs
 
 function ToolComponent() {
   const { resolvedMode } = useTheme();
+  const muiTheme = useMuiTheme();
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("sm"), { noSsr: true });
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const { showSuccess, showError, showInfo } = useToast();
@@ -225,28 +229,41 @@ function ToolComponent() {
   };
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
       {/* Header */}
-      <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 2 }}>
-        <Box>
-          <Typography variant="h5">工具箱</Typography>
-          <Typography variant="caption" sx={{ color: "text.disabled" }}>
-            单文件补刮、软链接、缺失番号查询、目录清理与视频移动、剧照/主题视频维护、Emby/Kodi 演员与凭证检测
-          </Typography>
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => navigate({ to: "/" })}
+              sx={{ borderRadius: 999, minWidth: "auto", px: 1.25 }}
+            >
+              ‹ 返回
+            </Button>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              工具箱
+            </Typography>
+          </Box>
+          <Button
+            variant="contained"
+            size="small"
+            startIcon={<PlayIcon sx={{ fontSize: 13 }} />}
+            onClick={() => runAndLog(() => startScrape.mutateAsync(), "正在启动全量刮削...", false)}
+            disabled={startScrape.isPending}
+            sx={{ borderRadius: 999 }}
+          >
+            {startScrape.isPending ? "正在启动..." : "开始全量刮削"}
+          </Button>
         </Box>
-        <Button
-          variant="contained"
-          size="small"
-          startIcon={<PlayIcon sx={{ fontSize: 13 }} />}
-          onClick={() => runAndLog(() => startScrape.mutateAsync(), "正在启动全量刮削...", false)}
-          disabled={startScrape.isPending}
-        >
-          {startScrape.isPending ? "正在启动..." : "按当前配置开始全量刮削"}
-        </Button>
-      </Box>
+        <Typography variant="caption" sx={{ color: "text.secondary" }}>
+          单文件补刮、软链接、缺失番号查询、目录清理与视频移动、剧照/主题视频维护、Emby/Kodi 演员与凭证检测
+        </Typography>
+      </Paper>
 
       {/* 01 Single File Scrape */}
-      <Paper sx={{ p: 2.5 }}>
+      <Paper sx={{ p: 2, borderRadius: "20px" }}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
             <Box sx={iconBoxSx}>
@@ -318,8 +335,8 @@ function ToolComponent() {
       </Paper>
 
       {/* 02 Symlink & 03 Missing Numbers */}
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1.15fr 0.85fr" }, gap: 2.5 }}>
-        <Paper sx={{ p: 2.5, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+        <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
           <Box>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2 }}>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
@@ -396,7 +413,7 @@ function ToolComponent() {
         </Paper>
 
         {/* 03 Missing Numbers */}
-        <Paper sx={{ p: 2.5, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
+        <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
           <Box>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2 }}>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
@@ -451,7 +468,7 @@ function ToolComponent() {
       </Box>
 
       {/* 04 Directory Cleaning, Move Videos & Subtitles */}
-      <Paper sx={{ p: 2.5 }}>
+      <Paper sx={{ p: 2, borderRadius: "20px" }}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 2 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
             <Box sx={iconBoxSx}>
@@ -557,9 +574,9 @@ function ToolComponent() {
       </Paper>
 
       {/* 05 Media Assets Batch & 06 Actor Tools */}
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, gap: 2.5 }}>
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
         {/* 05 Extras / Extrafanart Copy / Theme Videos */}
-        <Paper sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 2 }}>
+        <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 2 }}>
           <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
               <Box sx={iconBoxSx}>
@@ -643,7 +660,7 @@ function ToolComponent() {
         </Paper>
 
         {/* 06 Emby / Jellyfin / Kodi Actors */}
-        <Paper sx={{ p: 2.5, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
+        <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 2 }}>
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
             <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
               <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
@@ -777,7 +794,7 @@ function ToolComponent() {
       </Box>
 
       {/* 07 Custom Site URLs & Real Cookie/Token Checker */}
-      <Paper sx={{ p: 2.5 }}>
+      <Paper sx={{ p: 2, borderRadius: "20px" }}>
         <Box
           sx={{
             display: "flex",
@@ -886,7 +903,7 @@ function ToolComponent() {
       </Paper>
 
       {/* Server Path Picker Dialog */}
-      <Dialog open={pickerTarget !== null} onClose={() => setPickerTarget(null)} maxWidth="md" fullWidth>
+      <Dialog open={pickerTarget !== null} onClose={() => setPickerTarget(null)} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle
           sx={{
             px: 2.5,

@@ -241,6 +241,7 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
 
     fpk_compose = yaml.safe_load((fnos_dir / "app" / "docker" / "docker-compose.yaml").read_text(encoding="utf-8"))
     assert "mdcx" in fpk_compose["services"]
+    assert fpk_compose["services"]["mdcx"].get("pull_policy") == "always"
     assert len(fpk_compose["services"]["mdcx"]["ports"]) == 1  # 仅暴露 WebUI 端口，绝不暴露内置代理端口
 
     workflow = (REPO_ROOT / ".github" / "workflows" / "docker-build.yml").read_text(encoding="utf-8")
@@ -250,3 +251,4 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     assert "mdcx-fnos-fpk" in workflow
     assert "actions/upload-artifact@v4" in workflow
     assert "ghcr.io" in workflow
+    assert workflow.index("Push verified image tags to GHCR") < workflow.index("Package fnOS native application (.fpk)")

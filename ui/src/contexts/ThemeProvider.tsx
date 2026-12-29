@@ -12,43 +12,45 @@ interface ThemeContextType {
 export const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export const OBSIDIAN_TOKENS = {
-  dark: {
-    bg: "#09090b",
-    sidebar: "#0c0c0f",
-    surface: "#111114",
-    surfaceSubtle: "#18181c",
-    consoleBg: "#070709",
-    hover: "rgba(255, 255, 255, 0.04)",
-    active: "rgba(255, 255, 255, 0.08)",
-    border: "rgba(255, 255, 255, 0.08)",
-    borderStrong: "rgba(255, 255, 255, 0.16)",
-    text: "#f4f4f5",
-    textSecondary: "#a1a1aa",
-    textMuted: "#71717a",
-    accent: "#fafafa",
-    accentFg: "#09090b",
-    ok: "#10b981",
-    warn: "#f59e0b",
-    err: "#f43f5e",
-  },
   light: {
-    bg: "#ffffff",
-    sidebar: "#fafafa",
+    bg: "#f3f5f9",
+    sidebar: "#ffffff",
     surface: "#ffffff",
-    surfaceSubtle: "#f4f4f5",
-    consoleBg: "#fafafa",
-    hover: "rgba(9, 9, 11, 0.035)",
-    active: "rgba(9, 9, 11, 0.065)",
-    border: "rgba(9, 9, 11, 0.09)",
-    borderStrong: "rgba(9, 9, 11, 0.18)",
-    text: "#09090b",
-    textSecondary: "#52525b",
-    textMuted: "#71717a",
-    accent: "#18181b",
+    surfaceSubtle: "#f1f5f9",
+    consoleBg: "#f8fafc",
+    hover: "rgba(37, 99, 235, 0.05)",
+    active: "#eff6ff",
+    border: "rgba(15, 23, 42, 0.075)",
+    borderStrong: "rgba(15, 23, 42, 0.16)",
+    text: "#0f172a",
+    textSecondary: "#475569",
+    textMuted: "#94a3b8",
+    accent: "#2563eb",
     accentFg: "#ffffff",
     ok: "#059669",
     warn: "#d97706",
     err: "#e11d48",
+    cardShadow: "0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.035)",
+  },
+  dark: {
+    bg: "#0b0f17",
+    sidebar: "#101622",
+    surface: "#141b29",
+    surfaceSubtle: "#1c2536",
+    consoleBg: "#090d14",
+    hover: "rgba(59, 130, 246, 0.09)",
+    active: "rgba(59, 130, 246, 0.16)",
+    border: "rgba(148, 163, 184, 0.12)",
+    borderStrong: "rgba(148, 163, 184, 0.24)",
+    text: "#f1f5f9",
+    textSecondary: "#94a3b8",
+    textMuted: "#64748b",
+    accent: "#3b82f6",
+    accentFg: "#ffffff",
+    ok: "#10b981",
+    warn: "#f59e0b",
+    err: "#f43f5e",
+    cardShadow: "0 2px 10px rgba(0, 0, 0, 0.28)",
   },
 } as const;
 
@@ -60,11 +62,11 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         return storedMode;
       }
     }
-    return "dark";
+    return "light";
   });
 
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
-    typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : true,
+    typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)").matches : false,
   );
 
   useEffect(() => {
@@ -117,17 +119,17 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         },
       },
       shape: {
-        borderRadius: 8,
+        borderRadius: 12,
       },
       typography: {
         fontFamily:
           'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif',
         fontSize: 13,
-        h4: { fontSize: "1.25rem", fontWeight: 600, letterSpacing: "-0.02em" },
-        h5: { fontSize: "1.05rem", fontWeight: 600, letterSpacing: "-0.015em" },
-        h6: { fontSize: "0.925rem", fontWeight: 600, letterSpacing: "-0.01em" },
-        subtitle1: { fontSize: "0.875rem", fontWeight: 500 },
-        subtitle2: { fontSize: "0.8125rem", fontWeight: 600 },
+        h4: { fontSize: "1.25rem", fontWeight: 700, letterSpacing: "-0.02em" },
+        h5: { fontSize: "1.08rem", fontWeight: 700, letterSpacing: "-0.015em" },
+        h6: { fontSize: "0.95rem", fontWeight: 700, letterSpacing: "-0.01em" },
+        subtitle1: { fontSize: "0.9rem", fontWeight: 600 },
+        subtitle2: { fontSize: "0.825rem", fontWeight: 600 },
         body1: { fontSize: "0.875rem", lineHeight: 1.55 },
         body2: { fontSize: "0.8125rem", lineHeight: 1.5 },
         caption: { fontSize: "0.75rem", lineHeight: 1.4 },
@@ -142,8 +144,8 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               WebkitFontSmoothing: "antialiased",
             },
             "*::-webkit-scrollbar": {
-              width: "6px",
-              height: "6px",
+              width: "5px",
+              height: "5px",
             },
             "*::-webkit-scrollbar-track": {
               background: "transparent",
@@ -161,7 +163,8 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               backgroundImage: "none",
               backgroundColor: t.surface,
               border: `1px solid ${t.border}`,
-              borderRadius: 10,
+              borderRadius: 18,
+              boxShadow: t.cardShadow,
             },
           },
         },
@@ -172,7 +175,8 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               backgroundImage: "none",
               backgroundColor: t.surface,
               border: `1px solid ${t.border}`,
-              borderRadius: 10,
+              borderRadius: 18,
+              boxShadow: t.cardShadow,
             },
           },
         },
@@ -181,13 +185,14 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
           styleOverrides: {
             root: {
               backgroundImage: "none",
-              backgroundColor: t.bg,
+              backgroundColor: t.surface,
               color: t.text,
               borderBottom: `1px solid ${t.border}`,
               borderTop: "none",
               borderLeft: "none",
               borderRight: "none",
               borderRadius: 0,
+              boxShadow: "none",
             },
           },
         },
@@ -201,6 +206,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               borderBottom: "none",
               borderLeft: "none",
               borderRadius: 0,
+              boxShadow: "none",
             },
           },
         },
@@ -209,14 +215,14 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
           styleOverrides: {
             root: {
               textTransform: "none",
-              fontWeight: 500,
+              fontWeight: 600,
               fontSize: "0.8125rem",
-              borderRadius: 8,
+              borderRadius: 12,
               padding: "6px 14px",
-              transition: "background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease",
+              transition: "background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease",
             },
             sizeSmall: {
-              padding: "4px 10px",
+              padding: "4px 11px",
               fontSize: "0.75rem",
             },
             containedPrimary: {
@@ -224,22 +230,22 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               color: t.accentFg,
               "&:hover": {
                 backgroundColor: t.accent,
-                opacity: 0.88,
+                opacity: 0.9,
               },
             },
             outlined: {
-              borderColor: t.border,
+              borderColor: t.borderStrong,
               color: t.text,
               "&:hover": {
-                borderColor: t.borderStrong,
-                backgroundColor: t.surfaceSubtle,
+                borderColor: t.accent,
+                backgroundColor: t.hover,
               },
             },
             text: {
               color: t.textSecondary,
               "&:hover": {
                 backgroundColor: t.hover,
-                color: t.text,
+                color: t.accent,
               },
             },
           },
@@ -247,7 +253,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         MuiIconButton: {
           styleOverrides: {
             root: {
-              borderRadius: 8,
+              borderRadius: 10,
               color: t.textSecondary,
               "&:hover": {
                 backgroundColor: t.hover,
@@ -259,9 +265,9 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         MuiOutlinedInput: {
           styleOverrides: {
             root: {
-              borderRadius: 8,
+              borderRadius: 12,
               backgroundColor: t.surfaceSubtle,
-              fontSize: "0.8125rem",
+              fontSize: "0.82rem",
               "& .MuiOutlinedInput-notchedOutline": {
                 borderColor: t.border,
               },
@@ -269,8 +275,8 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
                 borderColor: t.borderStrong,
               },
               "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
-                borderColor: t.textSecondary,
-                borderWidth: "1px",
+                borderColor: t.accent,
+                borderWidth: "1.5px",
               },
             },
           },
@@ -281,7 +287,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
               fontSize: "0.8125rem",
               color: t.textMuted,
               "&.Mui-focused": {
-                color: t.text,
+                color: t.accent,
               },
             },
           },
@@ -289,9 +295,9 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         MuiChip: {
           styleOverrides: {
             root: {
-              borderRadius: 6,
+              borderRadius: 999,
               fontSize: "0.75rem",
-              height: 24,
+              height: 26,
             },
             outlined: {
               borderColor: t.border,
@@ -308,7 +314,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
             },
             head: {
               color: t.textMuted,
-              fontWeight: 500,
+              fontWeight: 600,
               fontSize: "0.75rem",
               backgroundColor: t.surface,
             },
@@ -317,10 +323,10 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
         MuiListItemButton: {
           styleOverrides: {
             root: {
-              borderRadius: 8,
+              borderRadius: 12,
               "&.Mui-selected": {
                 backgroundColor: t.active,
-                color: t.text,
+                color: t.accent,
                 "&:hover": {
                   backgroundColor: t.active,
                 },
@@ -332,10 +338,10 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
           styleOverrides: {
             paper: {
               backgroundImage: "none",
-              backgroundColor: t.bg,
-              border: `1px solid ${t.borderStrong}`,
-              borderRadius: 12,
-              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.45)",
+              backgroundColor: t.surface,
+              border: `1px solid ${t.border}`,
+              borderRadius: 20,
+              boxShadow: "0 24px 64px rgba(15, 23, 42, 0.25)",
             },
           },
         },
@@ -344,21 +350,20 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
             paper: {
               backgroundImage: "none",
               backgroundColor: t.surface,
-              border: `1px solid ${t.borderStrong}`,
-              borderRadius: 10,
-              boxShadow: "0 14px 36px rgba(0, 0, 0, 0.45)",
+              border: `1px solid ${t.border}`,
+              borderRadius: 14,
+              boxShadow: "0 14px 36px rgba(15, 23, 42, 0.16)",
             },
           },
         },
         MuiTooltip: {
           styleOverrides: {
             tooltip: {
-              backgroundColor: resolvedMode === "dark" ? "#27272a" : "#18181b",
-              color: "#fafafa",
+              backgroundColor: resolvedMode === "dark" ? "#1e293b" : "#0f172a",
+              color: "#f8fafc",
               fontSize: "0.75rem",
-              borderRadius: 6,
+              borderRadius: 8,
               padding: "5px 10px",
-              border: `1px solid ${t.border}`,
             },
           },
         },

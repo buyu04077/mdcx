@@ -9,12 +9,6 @@ import {
   IconButton,
   InputAdornment,
   Paper,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   TextField,
   Tooltip,
   Typography,
@@ -36,21 +30,26 @@ import {
   apiStopScrape,
   apiUpdateSuccessList,
 } from "@/api/studioApi";
+import { apiGetVpnStatus } from "@/api/vpnApi";
 import { getCurrentConfigOptions } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
 import {
+  ChevronRightIcon,
   CloseIcon,
   CloudIcon,
   DownloadIcon,
+  EyeOffIcon,
   FolderIcon,
-  ListIcon,
+  MonitorIcon,
+  MoonIcon,
   PlayIcon,
-  RefreshIcon,
   SearchIcon,
+  ShieldIcon,
   SlidersIcon,
   StopIcon,
+  SunIcon,
   TrashIcon,
   WrenchIcon,
 } from "@/components/ObsidianIcons";
@@ -66,9 +65,9 @@ export const Route = createFileRoute("/")({
 type FilterType = "all" | QueueItemStatus;
 
 function WorkbenchPage() {
-  const { resolvedMode } = useTheme();
+  const { mode, resolvedMode, setMode } = useTheme();
   const muiTheme = useMuiTheme();
-  const isMobile = useMediaQuery(muiTheme.breakpoints.down("md"));
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("sm"), { noSsr: true });
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const { showInfo, showSuccess, showError } = useToast();
@@ -79,8 +78,15 @@ function WorkbenchPage() {
   const statusText = useScrapeStore((s) => s.statusText);
   const setRunning = useScrapeStore((s) => s.setRunning);
   const clearQueue = useScrapeStore((s) => s.clearQueue);
+  const triggerGlobalHidePreview = useScrapeStore((s) => s.triggerGlobalHidePreview);
 
   const configQ = useQuery({ ...getCurrentConfigOptions(), retry: false });
+  const vpnQ = useQuery({
+    queryKey: ["vpnStatus"],
+    queryFn: apiGetVpnStatus,
+    retry: false,
+    refetchInterval: 20000,
+  });
   const statusQ = useQuery({
     queryKey: ["scrapeStatus"],
     queryFn: apiGetScrapeStatus,
@@ -113,7 +119,6 @@ function WorkbenchPage() {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [inspectedPath, setInspectedPath] = useState<string | null>(null);
 
-  // Success & Failed history dialogs
   const [successDialogOpen, setSuccessDialogOpen] = useState(false);
   const [successText, setSuccessText] = useState("");
   const [failedDialogOpen, setFailedDialogOpen] = useState(false);
@@ -156,6 +161,19 @@ function WorkbenchPage() {
   const activeSuccessFolder = String(rawConfig?.success_output_folder ?? "JAV_output");
   const drainSourceEnabled = rawConfig?.drain_source_dir !== false;
   const runningNow = isRunning || Boolean(statusQ.data?.running);
+
+  const vpnRunning = Boolean(vpnQ.data?.running && vpnQ.data?.enabled);
+  const activeVpnNode = vpnQ.data?.nodes?.find((n) => n.name === vpnQ.data?.selected_node);
+  const vpnTitle = vpnRunning
+    ? vpnQ.data?.selected_node || "已连接"
+    : vpnQ.data?.proxy_mode === "manual"
+      ? "外部代理"
+      : "点击一键导入";
+
+  const handleThemeCycle = () => {
+    const next = mode === "light" ? "dark" : mode === "dark" ? "system" : "light";
+    setMode(next);
+  };
 
   const handleStartScrape = async (useRemain = false) => {
     showInfo(useRemain ? "正在续刮上次未完成任务..." : "正在启动批量刮削...");
@@ -256,385 +274,579 @@ function WorkbenchPage() {
     setDrawerOpen(true);
   };
 
-  const renderStatus = (status: QueueItemStatus) => {
+  const renderStatusBadge = (status: QueueItemStatus) => {
     const map = {
-      done: { label: "成功", color: tokens.ok },
-      failed: { label: "失败", color: tokens.err },
-      running: { label: "处理中", color: tokens.warn },
+      done: { label: "成功", color: tokens.ok, bg: "rgba(5, 150, 105, 0.1)" },
+      failed: { label: "失败", color: tokens.err, bg: "rgba(225, 29, 72, 0.1)" },
+      running: { label: "处理中", color: tokens.warn, bg: "rgba(217, 119, 6, 0.12)" },
     }[status];
     return (
-      <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.85, justifyContent: "flex-end" }}>
+      <Box
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 0.6,
+          px: 1.15,
+          py: 0.25,
+          borderRadius: 999,
+          bgcolor: map.bg,
+          flexShrink: 0,
+        }}
+      >
         <Box
           component="span"
           className={status === "running" ? "obsidian-pulse" : undefined}
           sx={{ width: 6, height: 6, borderRadius: "50%", bgcolor: map.color }}
         />
-        <Typography variant="caption" sx={{ color: map.color, fontWeight: 500 }}>
+        <Typography variant="caption" sx={{ color: map.color, fontWeight: 700, fontSize: "0.7rem" }}>
           {map.label}
         </Typography>
       </Box>
     );
   };
 
-  return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
-      {/* Top KPI + Hairline Progress Card */}
-      <Paper sx={{ overflow: "hidden" }}>
-        <Box
-          sx={{
-            px: 2.5,
-            py: 2,
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 2,
-          }}
-        >
-          {/* Left: Directory & Status */}
-          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2.5, minWidth: 0 }}>
-            <Box sx={{ minWidth: 0 }}>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 0.4 }}>
-                <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                  待刮削目录
-                </Typography>
-                {configuredMediaPaths.length > 1 && (
-                  <Tooltip title={configuredMediaPaths.join("\n")}>
-                    <Chip
-                      size="small"
-                      label={`共 ${configuredMediaPaths.length} 个`}
-                      variant="outlined"
-                      className="mono"
-                      sx={{ height: 18, fontSize: "0.66rem" }}
-                    />
-                  </Tooltip>
-                )}
-                {drainSourceEnabled && (
-                  <Chip
-                    size="small"
-                    label="源目录仅留失败视频·其余删除"
-                    variant="outlined"
-                    sx={{ height: 18, fontSize: "0.66rem", color: tokens.ok, borderColor: tokens.border }}
-                  />
-                )}
-                {schedulerQ.data && (
-                  <Chip
-                    size="small"
-                    label={
-                      schedulerQ.data.enabled ? `定时巡检: 每 ${schedulerQ.data.interval_minutes}m` : "定时巡检: 关闭"
-                    }
-                    variant="outlined"
-                    onClick={() => navigate({ to: "/settings" })}
-                    sx={{
-                      height: 18,
-                      fontSize: "0.66rem",
-                      cursor: "pointer",
-                      color: schedulerQ.data.enabled ? tokens.ok : "text.disabled",
-                      borderColor: tokens.border,
-                    }}
-                  />
-                )}
-              </Box>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                {activeMediaPath.startsWith("webdav://") ? (
-                  <Chip
-                    size="small"
-                    icon={<CloudIcon sx={{ fontSize: 13 }} />}
-                    label="WebDAV 远程"
-                    color="primary"
-                    sx={{ height: 22, fontSize: "0.7rem" }}
-                  />
-                ) : (
-                  <FolderIcon sx={{ fontSize: 14, color: "text.secondary" }} />
-                )}
-                <Tooltip title={configuredMediaPaths.join("\n")}>
-                  <Typography variant="body2" className="mono" sx={{ fontWeight: 500 }}>
-                    {activeMediaPath}
-                    {configuredMediaPaths.length > 1 ? ` (+${configuredMediaPaths.length - 1})` : ""}
-                  </Typography>
-                </Tooltip>
-                <Button
-                  size="small"
-                  variant="text"
-                  onClick={() => setBrowserOpen(true)}
-                  sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
-                >
-                  浏览
-                </Button>
-                <Button
-                  size="small"
-                  variant="text"
-                  onClick={() => navigate({ to: "/files" })}
-                  sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
-                >
-                  NAS 管理
-                </Button>
-                <Button
-                  size="small"
-                  variant="text"
-                  onClick={() => navigate({ to: "/settings" })}
-                  sx={{ px: 1, py: 0.15, minWidth: "auto", fontSize: "0.72rem" }}
-                >
-                  配置目录
-                </Button>
-              </Box>
-              <Typography
-                variant="caption"
-                color="text.disabled"
-                className="mono"
-                sx={{ display: "block", mt: 0.35, fontSize: "0.7rem" }}
-              >
-                成功 → {activeSuccessFolder} · 失败视频以单独文件保留在原待刮削目录
-              </Typography>
-            </Box>
+  const historyRunsCount = historySummaryQ.data?.total_runs ?? 0;
+  const successTotalCount = statusQ.data?.success_count ?? 0;
+  const failedTotalCount = statusQ.data?.failed_count ?? 0;
+  const remainCount = statusQ.data?.remain_count ?? 0;
 
-            <Box
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+      {/* 1. Scheme A: fnOS Blue Vibrant Gradient Hero Card */}
+      <Box
+        sx={{
+          borderRadius: "22px",
+          p: 2.25,
+          color: "#ffffff",
+          background: runningNow
+            ? "linear-gradient(135deg, #059669 0%, #10b981 55%, #34d399 100%)"
+            : "linear-gradient(135deg, #1d4ed8 0%, #2563eb 52%, #3b82f6 100%)",
+          boxShadow: runningNow
+            ? "0 12px 28px rgba(5, 150, 105, 0.28)"
+            : "0 12px 28px rgba(37, 99, 235, 0.26)",
+          display: "flex",
+          flexDirection: "column",
+          gap: 1.75,
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 1.5 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="caption" sx={{ color: "rgba(255,255,255,0.85)", fontWeight: 500, display: "block" }}>
+              {runningNow ? `正在整理媒体库 · 已完成 ${progress}%` : "飞牛媒体整理引擎就绪"}
+            </Typography>
+            <Typography
+              variant="h5"
               sx={{
-                display: { xs: "none", md: "flex" },
-                alignItems: "center",
-                gap: 2.5,
-                pl: 2.5,
-                borderLeft: `1px solid ${tokens.border}`,
+                color: "#ffffff",
+                fontWeight: 800,
+                fontSize: "1.3rem",
+                mt: 0.35,
+                letterSpacing: "-0.02em",
               }}
             >
-              <Box>
-                <Typography variant="caption" sx={{ color: "text.disabled", display: "block" }}>
-                  队列总数
-                </Typography>
-                <Typography variant="subtitle1" className="mono tabular-nums" sx={{ fontWeight: 600 }}>
-                  {counts.all}
-                </Typography>
-              </Box>
-              <Box>
-                <Typography variant="caption" sx={{ color: "text.disabled", display: "block" }}>
-                  成功
-                </Typography>
-                <Typography
-                  variant="subtitle1"
-                  className="mono tabular-nums"
-                  sx={{ fontWeight: 600, color: tokens.ok }}
-                >
-                  {counts.done}
-                </Typography>
-              </Box>
-              <Box>
-                <Typography variant="caption" sx={{ color: "text.disabled", display: "block" }}>
-                  失败
-                </Typography>
-                <Typography
-                  variant="subtitle1"
-                  className="mono tabular-nums"
-                  sx={{ fontWeight: 600, color: counts.failed > 0 ? tokens.err : "text.secondary" }}
-                >
-                  {counts.failed}
-                </Typography>
-              </Box>
-              <Box>
-                <Typography variant="caption" sx={{ color: "text.disabled", display: "block" }}>
-                  进度
-                </Typography>
-                <Typography variant="subtitle1" className="mono tabular-nums" sx={{ fontWeight: 600 }}>
-                  {progress}%
-                </Typography>
-              </Box>
-            </Box>
+              {runningNow ? "刮削运行中" : remainCount > 0 ? `${remainCount} 部待续刮` : "一键整理媒体库"}
+            </Typography>
+            {statusText && statusText !== "就绪" && (
+              <Typography variant="caption" noWrap sx={{ color: "rgba(255,255,255,0.82)", display: "block", mt: 0.35 }}>
+                {statusText}
+              </Typography>
+            )}
           </Box>
 
-          {/* Right: History Lists, Filter Pills & Search */}
-          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1 }}>
-            <Button
-              variant="outlined"
-              size="small"
-              startIcon={<ListIcon sx={{ fontSize: 13 }} />}
-              onClick={() => setHistoryDialogOpen(true)}
-            >
-              任务历史 ({historySummaryQ.data?.total_runs ?? 0})
-            </Button>
-            <Button variant="outlined" size="small" onClick={handleOpenSuccessDialog}>
-              成功记录 ({statusQ.data?.success_count ?? 0})
-            </Button>
-            <Button
-              variant="outlined"
-              size="small"
-              onClick={handleOpenFailedDialog}
-              sx={{
-                color: (statusQ.data?.failed_count ?? 0) > 0 ? tokens.err : "text.secondary",
-              }}
-            >
-              失败列表 ({statusQ.data?.failed_count ?? 0})
-            </Button>
-
-            {(statusQ.data?.remain_count ?? 0) > 0 && !runningNow && (
-              <Button
-                variant="outlined"
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.65, flexShrink: 0 }}>
+            <Tooltip title="无图隐私锁：隐藏所有展开封面">
+              <IconButton
                 size="small"
-                startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
-                onClick={() => handleStartScrape(true)}
+                onClick={() => {
+                  triggerGlobalHidePreview();
+                  showInfo("已隐藏所有封面预览");
+                }}
+                sx={{
+                  color: "#ffffff",
+                  bgcolor: "rgba(255,255,255,0.18)",
+                  "&:hover": { bgcolor: "rgba(255,255,255,0.28)", color: "#ffffff" },
+                }}
               >
-                续刮剩余 ({statusQ.data?.remain_count})
-              </Button>
-            )}
-
-            <Box
-              sx={{
-                display: "inline-flex",
-                p: 0.4,
-                borderRadius: 2,
-                bgcolor: tokens.surfaceSubtle,
-                border: `1px solid ${tokens.border}`,
-                gap: 0.25,
-              }}
-            >
-              {(
-                [
-                  { id: "all", label: "全部", count: counts.all },
-                  { id: "done", label: "成功", count: counts.done },
-                  { id: "running", label: "处理中", count: counts.running },
-                  { id: "failed", label: "失败", count: counts.failed },
-                ] as const
-              ).map((tab) => {
-                const active = filter === tab.id;
-                return (
-                  <Button
-                    key={tab.id}
-                    size="small"
-                    onClick={() => setFilter(tab.id)}
-                    sx={{
-                      px: 1.15,
-                      py: 0.3,
-                      minWidth: "auto",
-                      borderRadius: 1.5,
-                      bgcolor: active ? tokens.active : "transparent",
-                      color: active ? "text.primary" : "text.disabled",
-                      fontWeight: active ? 600 : 450,
-                      "&:hover": { bgcolor: active ? tokens.active : tokens.hover },
-                    }}
-                  >
-                    {tab.label}
-                    <Box component="span" className="mono tabular-nums" sx={{ ml: 0.5, opacity: 0.7 }}>
-                      {tab.count}
-                    </Box>
-                  </Button>
-                );
-              })}
-            </Box>
-
-            <TextField
-              size="small"
-              placeholder="筛选番号 / 标题 / 演员..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              sx={{ width: { xs: "100%", sm: 190 } }}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
-                    </InputAdornment>
-                  ),
-                },
-              }}
-            />
-
-            {items.length > 0 && (
-              <Tooltip title="清空当前会话结果队列">
-                <IconButton size="small" onClick={clearQueue}>
-                  <TrashIcon sx={{ fontSize: 15 }} />
-                </IconButton>
-              </Tooltip>
-            )}
+                <EyeOffIcon sx={{ fontSize: 16 }} />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="切换亮色 / 深色主题">
+              <IconButton
+                size="small"
+                onClick={handleThemeCycle}
+                sx={{
+                  color: "#ffffff",
+                  bgcolor: "rgba(255,255,255,0.18)",
+                  "&:hover": { bgcolor: "rgba(255,255,255,0.28)", color: "#ffffff" },
+                }}
+              >
+                {mode === "light" ? (
+                  <SunIcon sx={{ fontSize: 16 }} />
+                ) : mode === "dark" ? (
+                  <MoonIcon sx={{ fontSize: 16 }} />
+                ) : (
+                  <MonitorIcon sx={{ fontSize: 16 }} />
+                )}
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="工具箱（单文件补刮 / 软链接 / Emby 演员头像）">
+              <IconButton
+                size="small"
+                onClick={() => navigate({ to: "/tool" })}
+                sx={{
+                  color: "#ffffff",
+                  bgcolor: "rgba(255,255,255,0.18)",
+                  "&:hover": { bgcolor: "rgba(255,255,255,0.28)", color: "#ffffff" },
+                }}
+              >
+                <WrenchIcon sx={{ fontSize: 16 }} />
+              </IconButton>
+            </Tooltip>
           </Box>
         </Box>
 
-        {/* 2px Hairline Progress Bar */}
-        <Box sx={{ height: 2, width: "100%", bgcolor: tokens.surfaceSubtle }}>
-          <Box
+        {runningNow && (
+          <Box sx={{ height: 6, borderRadius: 999, bgcolor: "rgba(255,255,255,0.26)", overflow: "hidden" }}>
+            <Box
+              sx={{
+                height: "100%",
+                width: `${Math.max(4, progress)}%`,
+                bgcolor: "#ffffff",
+                borderRadius: 999,
+                transition: "width 0.3s ease",
+              }}
+            />
+          </Box>
+        )}
+
+        <Box sx={{ display: "flex", gap: 1 }}>
+          {runningNow ? (
+            <Button
+              fullWidth
+              onClick={handleStopScrape}
+              disabled={stopScrape.isPending}
+              startIcon={<StopIcon sx={{ fontSize: 13 }} />}
+              sx={{
+                py: 1.15,
+                borderRadius: "14px",
+                bgcolor: "#ffffff",
+                color: "#e11d48",
+                fontWeight: 800,
+                fontSize: "0.875rem",
+                "&:hover": { bgcolor: "rgba(255,255,255,0.92)", color: "#e11d48" },
+              }}
+            >
+              {stopScrape.isPending ? "正在停止..." : "停止当前任务"}
+            </Button>
+          ) : (
+            <Button
+              fullWidth
+              onClick={() => handleStartScrape(false)}
+              disabled={startScrape.isPending}
+              startIcon={<PlayIcon sx={{ fontSize: 13 }} />}
+              sx={{
+                py: 1.15,
+                borderRadius: "14px",
+                bgcolor: "#ffffff",
+                color: "#2563eb",
+                fontWeight: 800,
+                fontSize: "0.875rem",
+                boxShadow: "0 4px 12px rgba(15, 23, 42, 0.1)",
+                "&:hover": { bgcolor: "rgba(255,255,255,0.93)", color: "#1d4ed8" },
+              }}
+            >
+              {startScrape.isPending ? "正在启动..." : "一键开始刮削"}
+            </Button>
+          )}
+          {remainCount > 0 && !runningNow && (
+            <Button
+              onClick={() => handleStartScrape(true)}
+              sx={{
+                py: 1.15,
+                px: 2,
+                borderRadius: "14px",
+                bgcolor: "rgba(255,255,255,0.2)",
+                color: "#ffffff",
+                fontWeight: 700,
+                flexShrink: 0,
+                "&:hover": { bgcolor: "rgba(255,255,255,0.3)", color: "#ffffff" },
+              }}
+            >
+              续刮
+            </Button>
+          )}
+        </Box>
+      </Box>
+
+      {/* 2. Scheme A: Asymmetric Bento Grid */}
+      <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1.5 }}>
+        {/* Left Big Tile: Built-in Private VPN */}
+        <Paper
+          onClick={() => navigate({ to: "/network" })}
+          sx={{
+            p: 2,
+            borderRadius: "20px",
+            cursor: "pointer",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            minHeight: 118,
+            "&:hover": { borderColor: tokens.accent },
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box
+              sx={{
+                width: 36,
+                height: 36,
+                borderRadius: "12px",
+                bgcolor: vpnRunning ? "rgba(5, 150, 105, 0.12)" : tokens.surfaceSubtle,
+                color: vpnRunning ? tokens.ok : "text.secondary",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <ShieldIcon sx={{ fontSize: 18 }} />
+            </Box>
+            <Chip
+              size="small"
+              className="mono"
+              label={
+                vpnRunning
+                  ? activeVpnNode?.delay_ms
+                    ? `${activeVpnNode.delay_ms}ms`
+                    : "运行中"
+                  : "已关闭"
+              }
+              sx={{
+                height: 22,
+                fontSize: "0.7rem",
+                fontWeight: 700,
+                bgcolor: vpnRunning ? "rgba(5, 150, 105, 0.12)" : tokens.surfaceSubtle,
+                color: vpnRunning ? tokens.ok : "text.disabled",
+              }}
+            />
+          </Box>
+          <Box sx={{ mt: 1.5, minWidth: 0 }}>
+            <Typography variant="caption" color="text.disabled" sx={{ display: "block", fontSize: "0.7rem" }}>
+              内置私有代理
+            </Typography>
+            <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700, mt: 0.2 }}>
+              {vpnTitle}
+            </Typography>
+          </Box>
+        </Paper>
+
+        {/* Right Stacked Tiles */}
+        <Box sx={{ display: "grid", gridTemplateRows: "1fr 1fr", gap: 1.25 }}>
+          <Paper
+            onClick={() => navigate({ to: "/settings" })}
             sx={{
-              height: "100%",
-              width: `${progress}%`,
-              bgcolor: tokens.accent,
-              transition: "width 0.3s ease",
+              px: 1.75,
+              py: 1.25,
+              borderRadius: "18px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
+              "&:hover": { borderColor: tokens.accent },
+            }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="caption" color="text.disabled" sx={{ display: "block", fontSize: "0.7rem" }}>
+                定时巡检
+              </Typography>
+              <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700, mt: 0.15 }}>
+                {schedulerQ.data?.enabled ? `每 ${schedulerQ.data.interval_minutes} 分钟` : "未开启"}
+              </Typography>
+            </Box>
+            <Box
+              component="span"
+              sx={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                bgcolor: schedulerQ.data?.enabled ? tokens.ok : tokens.textMuted,
+                flexShrink: 0,
+              }}
+            />
+          </Paper>
+
+          <Paper
+            onClick={() => setHistoryDialogOpen(true)}
+            sx={{
+              px: 1.75,
+              py: 1.25,
+              borderRadius: "18px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 1,
+              "&:hover": { borderColor: tokens.accent },
+            }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="caption" color="text.disabled" sx={{ display: "block", fontSize: "0.7rem" }}>
+                成功 / 失败
+              </Typography>
+              <Typography variant="subtitle2" className="mono tabular-nums" sx={{ fontWeight: 800, mt: 0.15 }}>
+                <Box component="span" sx={{ color: tokens.ok }}>
+                  {successTotalCount}
+                </Box>
+                <Box component="span" sx={{ color: "text.disabled", mx: 0.5 }}>
+                  /
+                </Box>
+                <Box component="span" sx={{ color: failedTotalCount > 0 ? tokens.err : "text.secondary" }}>
+                  {failedTotalCount}
+                </Box>
+              </Typography>
+            </Box>
+            <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
+          </Paper>
+        </Box>
+      </Box>
+
+      {/* 3. Scheme A: Media Directory Bento Card */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.85, minWidth: 0 }}>
+            <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700, flexShrink: 0 }}>
+              媒体目录
+            </Typography>
+            {configuredMediaPaths.length > 1 && (
+              <Chip
+                size="small"
+                className="mono"
+                label={`${configuredMediaPaths.length} 个`}
+                sx={{ height: 20, fontSize: "0.68rem", bgcolor: tokens.active, color: tokens.accent, fontWeight: 600 }}
+              />
+            )}
+          </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.25, flexShrink: 0 }}>
+            <Button size="small" variant="text" onClick={() => setBrowserOpen(true)} sx={{ px: 1, minWidth: "auto" }}>
+              浏览
+            </Button>
+            <Button
+              size="small"
+              variant="text"
+              onClick={() => navigate({ to: "/files" })}
+              sx={{ px: 1, minWidth: "auto", color: tokens.accent, fontWeight: 700 }}
+            >
+              管理 ›
+            </Button>
+          </Box>
+        </Box>
+
+        <Box
+          onClick={() => setBrowserOpen(true)}
+          sx={{
+            px: 1.5,
+            py: 1.1,
+            borderRadius: "14px",
+            bgcolor: tokens.surfaceSubtle,
+            display: "flex",
+            alignItems: "center",
+            gap: 1,
+            cursor: "pointer",
+            minWidth: 0,
+          }}
+        >
+          {activeMediaPath.startsWith("webdav://") ? (
+            <CloudIcon sx={{ fontSize: 16, color: tokens.accent, flexShrink: 0 }} />
+          ) : (
+            <FolderIcon sx={{ fontSize: 16, color: tokens.accent, flexShrink: 0 }} />
+          )}
+          <Typography variant="body2" className="mono" noWrap sx={{ fontWeight: 500, fontSize: "0.82rem", flex: 1 }}>
+            {activeMediaPath}
+            {configuredMediaPaths.length > 1 ? ` (+${configuredMediaPaths.length - 1})` : ""}
+          </Typography>
+        </Box>
+
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+          <Chip
+            size="small"
+            className="mono"
+            label={`成功 → ${activeSuccessFolder}`}
+            sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.active, color: tokens.accent, fontWeight: 600 }}
+          />
+          {drainSourceEnabled && (
+            <Chip
+              size="small"
+              label="自动清理杂文件"
+              sx={{ height: 24, fontSize: "0.7rem", bgcolor: "rgba(5, 150, 105, 0.1)", color: tokens.ok, fontWeight: 600 }}
+            />
+          )}
+          <Chip
+            size="small"
+            onClick={() => setHistoryDialogOpen(true)}
+            label={`历史 ${historyRunsCount} 批`}
+            sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
+          />
+          <Chip
+            size="small"
+            onClick={handleOpenSuccessDialog}
+            label={`成功库 ${successTotalCount}`}
+            sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
+          />
+          <Chip
+            size="small"
+            onClick={handleOpenFailedDialog}
+            label={`失败清单 ${failedTotalCount}`}
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              bgcolor: failedTotalCount > 0 ? "rgba(225, 29, 72, 0.1)" : tokens.surfaceSubtle,
+              color: failedTotalCount > 0 ? tokens.err : "text.secondary",
             }}
           />
         </Box>
       </Paper>
 
-      {/* A1 Full-Width Queue Table / Mobile Cards (Zero Default Images) */}
-      <TableContainer component={Paper} sx={{ overflowX: "auto" }}>
+      {/* 4. Scheme A: Unified Card Queue (No PC Table) */}
+      <Paper sx={{ overflow: "hidden", borderRadius: "20px" }}>
+        <Box
+          sx={{
+            p: 2,
+            borderBottom: `1px solid ${tokens.border}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 1.25,
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                近期结果
+              </Typography>
+              <Typography variant="caption" className="mono tabular-nums" color="text.disabled">
+                ({filteredItems.length})
+              </Typography>
+            </Box>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+              <Typography variant="caption" color="text.disabled">
+                点击检视 NFO
+              </Typography>
+              {items.length > 0 && (
+                <Tooltip title="清空当前会话结果队列">
+                  <IconButton size="small" onClick={clearQueue}>
+                    <TrashIcon sx={{ fontSize: 15 }} />
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Box>
+          </Box>
+
+          {/* 4-Column Equal Segment Bar */}
+          <Box
+            sx={{
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+              p: 0.4,
+              borderRadius: "14px",
+              bgcolor: tokens.surfaceSubtle,
+              gap: 0.35,
+            }}
+          >
+            {(
+              [
+                { id: "all", label: "全部", count: counts.all },
+                { id: "done", label: "成功", count: counts.done },
+                { id: "running", label: "进行", count: counts.running },
+                { id: "failed", label: "失败", count: counts.failed },
+              ] as const
+            ).map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <Button
+                  key={tab.id}
+                  size="small"
+                  onClick={() => setFilter(tab.id)}
+                  sx={{
+                    px: 0.5,
+                    py: 0.55,
+                    minWidth: 0,
+                    borderRadius: "10px",
+                    fontSize: "0.75rem",
+                    bgcolor: active ? tokens.surface : "transparent",
+                    color: active ? tokens.accent : "text.secondary",
+                    fontWeight: active ? 700 : 500,
+                    boxShadow: active ? "0 1px 3px rgba(15,23,42,0.08)" : "none",
+                    "&:hover": { bgcolor: active ? tokens.surface : tokens.hover },
+                  }}
+                >
+                  <span>{tab.label}</span>
+                  <Box component="span" className="mono tabular-nums" sx={{ ml: 0.4, opacity: 0.75, fontSize: "0.7rem" }}>
+                    {tab.count}
+                  </Box>
+                </Button>
+              );
+            })}
+          </Box>
+
+          <TextField
+            size="small"
+            fullWidth
+            placeholder="筛选番号 / 标题 / 演员..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            slotProps={{
+              input: {
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon sx={{ fontSize: 15, color: "text.disabled" }} />
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
+        </Box>
+
         {filteredItems.length === 0 ? (
           <Box
             sx={{
-              py: { xs: 6, md: 10 },
-              px: { xs: 2, md: 3 },
+              py: 5,
+              px: 2.5,
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               textAlign: "center",
-              gap: 1.5,
+              gap: 1.25,
             }}
           >
             <Box
               sx={{
-                width: 40,
-                height: 40,
-                borderRadius: 2,
-                bgcolor: tokens.surfaceSubtle,
-                border: `1px solid ${tokens.border}`,
+                width: 44,
+                height: 44,
+                borderRadius: "14px",
+                bgcolor: tokens.active,
+                color: tokens.accent,
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                color: "text.secondary",
-                mb: 0.5,
               }}
             >
-              {runningNow ? <StopIcon sx={{ fontSize: 15 }} /> : <PlayIcon sx={{ fontSize: 16 }} />}
+              {runningNow ? <StopIcon sx={{ fontSize: 16 }} /> : <PlayIcon sx={{ fontSize: 17 }} />}
             </Box>
-            <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-              {items.length === 0 ? (runningNow ? "刮削任务运行中..." : "刮削队列空闲") : "没有匹配的记录"}
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              {items.length === 0 ? (runningNow ? "正在扫描与刮削..." : "队列空闲") : "没有匹配的记录"}
             </Typography>
-            <Typography variant="body2" sx={{ color: "text.disabled", maxWidth: 460 }}>
+            <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 320, lineHeight: 1.6 }}>
               {items.length === 0
-                ? `当前工作台采用无图极简模式（状态：${statusText}）。点击下方启动刮削后，结果会实时流式呈现在此列表中；点击任意项可打开检视器查看元数据、在线编辑 NFO、单条重刮与按需预览封面。`
-                : "尝试清空筛选词或切换状态分类。"}
+                ? "点击顶部蓝色卡片一键整理媒体库，或点下方进入单文件补刮与规则设置。"
+                : "尝试清空搜索词或切换状态筛选。"}
             </Typography>
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 1, justifyContent: "center" }}>
-              {runningNow ? (
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<StopIcon sx={{ fontSize: 13 }} />}
-                  onClick={handleStopScrape}
-                  disabled={stopScrape.isPending}
-                  sx={{ borderColor: tokens.err, color: tokens.err }}
-                >
-                  {stopScrape.isPending ? "停止中..." : "停止当前刮削"}
-                </Button>
-              ) : (
-                <Button
-                  variant="contained"
-                  size="small"
-                  startIcon={<PlayIcon sx={{ fontSize: 13 }} />}
-                  onClick={() => handleStartScrape(false)}
-                  disabled={startScrape.isPending}
-                >
-                  {startScrape.isPending ? "正在启动..." : "开始刮削"}
-                </Button>
-              )}
-              <Button
-                variant="outlined"
-                size="small"
-                startIcon={<FolderIcon sx={{ fontSize: 14 }} />}
-                onClick={() => setBrowserOpen(true)}
-              >
-                浏览服务器目录
-              </Button>
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 0.5, justifyContent: "center" }}>
               <Button
                 variant="outlined"
                 size="small"
                 startIcon={<WrenchIcon sx={{ fontSize: 14 }} />}
                 onClick={() => navigate({ to: "/tool" })}
               >
-                单文件 / 工具箱
+                单文件补刮
               </Button>
               <Button
                 variant="outlined"
@@ -642,12 +854,12 @@ function WorkbenchPage() {
                 startIcon={<SlidersIcon sx={{ fontSize: 14 }} />}
                 onClick={() => navigate({ to: "/settings" })}
               >
-                配置目录与规则
+                整理规则
               </Button>
             </Box>
           </Box>
-        ) : isMobile ? (
-          <Box sx={{ p: 1.25, display: "flex", flexDirection: "column", gap: 1 }}>
+        ) : (
+          <Box sx={{ p: 1.5, display: "flex", flexDirection: "column", gap: 1 }}>
             {filteredItems.map((item) => {
               const isSelected = drawerOpen && selectedItem?.id === item.id;
               return (
@@ -655,146 +867,46 @@ function WorkbenchPage() {
                   key={item.id}
                   onClick={() => handleOpenInspector(item)}
                   sx={{
-                    p: 1.35,
-                    borderRadius: 1.75,
-                    border: `1px solid ${isSelected ? tokens.borderStrong : tokens.border}`,
+                    p: 1.5,
+                    borderRadius: "16px",
+                    border: `1.5px solid ${isSelected ? tokens.accent : "transparent"}`,
                     bgcolor: isSelected ? tokens.active : tokens.surfaceSubtle,
                     display: "flex",
-                    flexDirection: "column",
-                    gap: 0.55,
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 1.25,
                     cursor: "pointer",
+                    transition: "background-color 0.15s ease, border-color 0.15s ease",
+                    "&:hover": { borderColor: isSelected ? tokens.accent : tokens.borderStrong },
                   }}
                 >
-                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-                    <Typography variant="body2" className="mono" sx={{ fontWeight: 700 }}>
-                      {item.code}
-                    </Typography>
-                    {renderStatus(item.status)}
-                  </Box>
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      fontSize: "0.82rem",
-                      fontWeight: 500,
-                      display: "-webkit-box",
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: "vertical",
-                      overflow: "hidden",
-                    }}
-                  >
-                    {item.title}
-                  </Typography>
-                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mt: 0.25 }}>
-                    <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1 }}>
-                      {item.actor}
-                    </Typography>
-                    <Typography variant="caption" className="mono tabular-nums" color="text.disabled">
-                      {item.timestamp}
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                      <Typography variant="body2" className="mono" sx={{ fontWeight: 700 }}>
+                        {item.code}
+                      </Typography>
+                      <Typography variant="caption" color="text.disabled" noWrap>
+                        {item.actor}
+                      </Typography>
+                      <Typography variant="caption" className="mono" color="text.disabled" sx={{ ml: "auto", fontSize: "0.68rem" }}>
+                        {item.timestamp}
+                      </Typography>
+                    </Box>
+                    <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block", mt: 0.35 }}>
+                      {item.title}
                     </Typography>
                   </Box>
+                  {renderStatusBadge(item.status)}
                 </Box>
               );
             })}
           </Box>
-        ) : (
-          <Table size="small" aria-label="scrape queue table">
-            <TableHead>
-              <TableRow>
-                <TableCell sx={{ width: 130 }}>番号</TableCell>
-                <TableCell>标题</TableCell>
-                <TableCell sx={{ width: 160, display: { xs: "none", md: "table-cell" } }}>演员</TableCell>
-                <TableCell sx={{ width: 200, display: { xs: "none", sm: "table-cell" } }}>规格 / 标签</TableCell>
-                <TableCell align="right" sx={{ width: 88, display: { xs: "none", sm: "table-cell" } }}>
-                  时间
-                </TableCell>
-                <TableCell align="right" sx={{ width: 92 }}>
-                  状态
-                </TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {filteredItems.map((item) => {
-                const isSelected = drawerOpen && selectedItem?.id === item.id;
-                return (
-                  <TableRow
-                    key={item.id}
-                    hover
-                    onClick={() => handleOpenInspector(item)}
-                    sx={{
-                      cursor: "pointer",
-                      bgcolor: isSelected ? tokens.active : "transparent",
-                      "&:last-child td": { borderBottom: 0 },
-                    }}
-                  >
-                    <TableCell>
-                      <Typography variant="body2" className="mono" sx={{ fontWeight: 600 }}>
-                        {item.code}
-                      </Typography>
-                    </TableCell>
-                    <TableCell sx={{ maxWidth: 380 }}>
-                      <Typography
-                        variant="body2"
-                        sx={{
-                          fontWeight: 500,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {item.title}
-                      </Typography>
-                    </TableCell>
-                    <TableCell sx={{ display: { xs: "none", md: "table-cell" }, maxWidth: 160 }}>
-                      <Typography
-                        variant="caption"
-                        sx={{
-                          color: "text.secondary",
-                          display: "block",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {item.actor}
-                      </Typography>
-                    </TableCell>
-                    <TableCell sx={{ display: { xs: "none", sm: "table-cell" } }}>
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, overflow: "hidden" }}>
-                        {item.tags.slice(0, 2).map((tag) => (
-                          <Chip key={tag} label={tag} size="small" variant="outlined" />
-                        ))}
-                      </Box>
-                    </TableCell>
-                    <TableCell align="right" sx={{ display: { xs: "none", sm: "table-cell" } }}>
-                      <Typography variant="caption" className="mono tabular-nums" sx={{ color: "text.disabled" }}>
-                        {item.timestamp}
-                      </Typography>
-                    </TableCell>
-                    <TableCell align="right">{renderStatus(item.status)}</TableCell>
-                  </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
         )}
-      </TableContainer>
+      </Paper>
 
-      {filteredItems.length > 0 && (
-        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: 0.5 }}>
-          <Typography variant="caption" sx={{ color: "text.disabled" }}>
-            点击任意一行滑出右侧检视器（支持编辑 NFO / 单条重刮 / 封面按住偷看，按 H 键全局隐藏）
-          </Typography>
-          <Typography variant="caption" className="mono tabular-nums" sx={{ color: "text.disabled" }}>
-            显示 {filteredItems.length} / {items.length}
-          </Typography>
-        </Box>
-      )}
-
-      {/* A1 Slide-Over Inspector Drawer */}
       <InspectorDrawer item={selectedItem} open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
-      {/* Server Directory Browser Dialog */}
-      <Dialog open={browserOpen} onClose={() => setBrowserOpen(false)} maxWidth="md" fullWidth fullScreen={isMobile}>
+      <Dialog open={browserOpen} onClose={() => setBrowserOpen(false)} maxWidth="sm" fullWidth fullScreen={isMobile}>
         <DialogTitle
           sx={{
             px: 2.5,
@@ -805,14 +917,14 @@ function WorkbenchPage() {
             borderBottom: `1px solid ${tokens.border}`,
           }}
         >
-          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
             浏览服务器目录
           </Typography>
           <IconButton size="small" onClick={() => setBrowserOpen(false)}>
             <CloseIcon sx={{ fontSize: 16 }} />
           </IconButton>
         </DialogTitle>
-        <DialogContent sx={{ p: 2.5 }}>
+        <DialogContent sx={{ p: 2 }}>
           <FileBrowser
             initialPath={activeMediaPath}
             selectionType="directory"
@@ -827,8 +939,13 @@ function WorkbenchPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Success History List Dialog (success.txt) */}
-      <Dialog open={successDialogOpen} onClose={() => setSuccessDialogOpen(false)} maxWidth="md" fullWidth fullScreen={isMobile}>
+      <Dialog
+        open={successDialogOpen}
+        onClose={() => setSuccessDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        fullScreen={isMobile}
+      >
         <DialogTitle
           sx={{
             px: 2.5,
@@ -839,61 +956,63 @@ function WorkbenchPage() {
             borderBottom: `1px solid ${tokens.border}`,
           }}
         >
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-              已刮削成功文件列表 (success.txt)
-            </Typography>
-            <Typography variant="caption" sx={{ color: "text.disabled" }}>
-              在此列表中的文件下次刮削将被自动跳过，每行一条路径，可直接编辑保存或清空
-            </Typography>
-          </Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+            成功刮削历史记录（success.txt）
+          </Typography>
           <IconButton size="small" onClick={() => setSuccessDialogOpen(false)}>
             <CloseIcon sx={{ fontSize: 16 }} />
           </IconButton>
         </DialogTitle>
-        <DialogContent sx={{ p: 2.5 }}>
+        <DialogContent sx={{ p: 2 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1.25 }}>
+            每行一个已刮削路径，可按需删减行以允许重新刮削，点击保存生效。
+          </Typography>
           <TextField
             multiline
             fullWidth
-            minRows={10}
-            maxRows={18}
-            placeholder="暂无成功刮削历史记录"
+            minRows={12}
+            maxRows={20}
             value={successText}
             onChange={(e) => setSuccessText(e.target.value)}
-            slotProps={{ input: { className: "mono", sx: { fontSize: "0.78rem" } } }}
+            placeholder="暂无成功刮削历史记录"
+            slotProps={{ input: { className: "mono", sx: { fontSize: "0.8rem" } } }}
           />
         </DialogContent>
         <DialogActions
           sx={{ px: 2.5, py: 1.5, borderTop: `1px solid ${tokens.border}`, justifyContent: "space-between" }}
         >
           <Button
-            variant="outlined"
             size="small"
             color="error"
-            startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
+            variant="outlined"
             onClick={handleClearSuccessList}
             disabled={clearSuccessMut.isPending}
           >
-            清空全部记录
+            清空全部
           </Button>
           <Box sx={{ display: "flex", gap: 1 }}>
-            <Button variant="outlined" size="small" onClick={() => setSuccessDialogOpen(false)}>
+            <Button size="small" variant="outlined" onClick={() => setSuccessDialogOpen(false)}>
               取消
             </Button>
             <Button
-              variant="contained"
               size="small"
+              variant="contained"
               onClick={handleSaveSuccessList}
               disabled={updateSuccessMut.isPending}
             >
-              {updateSuccessMut.isPending ? "保存中..." : "保存列表"}
+              {updateSuccessMut.isPending ? "保存中..." : "保存修改"}
             </Button>
           </Box>
         </DialogActions>
       </Dialog>
 
-      {/* Failed List Dialog */}
-      <Dialog open={failedDialogOpen} onClose={() => setFailedDialogOpen(false)} maxWidth="md" fullWidth>
+      <Dialog
+        open={failedDialogOpen}
+        onClose={() => setFailedDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        fullScreen={isMobile}
+      >
         <DialogTitle
           sx={{
             px: 2.5,
@@ -904,42 +1023,37 @@ function WorkbenchPage() {
             borderBottom: `1px solid ${tokens.border}`,
           }}
         >
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-              失败文件列表 ({failedItems.length})
-            </Typography>
-            <Typography variant="caption" sx={{ color: "text.disabled" }}>
-              查看本次刮削失败路径及原因，支持一键重刮或导出 .txt 排查
-            </Typography>
-          </Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+            本次失败文件列表 ({failedItems.length})
+          </Typography>
           <IconButton size="small" onClick={() => setFailedDialogOpen(false)}>
             <CloseIcon sx={{ fontSize: 16 }} />
           </IconButton>
         </DialogTitle>
-        <DialogContent sx={{ p: 2.5 }}>
+        <DialogContent sx={{ p: 2 }}>
           {failedItems.length === 0 ? (
             <Box sx={{ py: 6, textAlign: "center" }}>
-              <Typography variant="caption" color="text.disabled">
-                当前没有失败文件记录
+              <Typography variant="body2" color="text.disabled">
+                当前会话暂无失败记录
               </Typography>
             </Box>
           ) : (
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 1, maxHeight: 380, overflowY: "auto" }}>
-              {failedItems.map((fi) => (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+              {failedItems.map((item, idx) => (
                 <Box
-                  key={`${fi.path}-${fi.reason}`}
+                  key={`${item.path}-${idx}`}
                   sx={{
-                    p: 1.25,
-                    borderRadius: 1.5,
+                    p: 1.35,
+                    borderRadius: "14px",
                     bgcolor: tokens.surfaceSubtle,
                     border: `1px solid ${tokens.border}`,
                   }}
                 >
-                  <Typography variant="caption" className="mono" sx={{ display: "block", wordBreak: "break-all" }}>
-                    {fi.path}
+                  <Typography variant="caption" className="mono" sx={{ wordBreak: "break-all", fontWeight: 700 }}>
+                    {idx + 1}. {item.path}
                   </Typography>
-                  <Typography variant="caption" sx={{ color: tokens.err, display: "block", mt: 0.4 }}>
-                    {fi.reason}
+                  <Typography variant="caption" sx={{ display: "block", color: tokens.err, mt: 0.35 }}>
+                    {item.reason}
                   </Typography>
                 </Box>
               ))}
@@ -950,36 +1064,34 @@ function WorkbenchPage() {
           sx={{ px: 2.5, py: 1.5, borderTop: `1px solid ${tokens.border}`, justifyContent: "space-between" }}
         >
           <Button
-            variant="outlined"
             size="small"
-            startIcon={<DownloadIcon sx={{ fontSize: 13 }} />}
+            variant="outlined"
+            startIcon={<DownloadIcon sx={{ fontSize: 14 }} />}
             onClick={handleExportFailedTxt}
             disabled={failedItems.length === 0}
           >
             导出 .txt
           </Button>
           <Box sx={{ display: "flex", gap: 1 }}>
-            <Button variant="outlined" size="small" onClick={() => setFailedDialogOpen(false)}>
+            <Button size="small" variant="outlined" onClick={() => setFailedDialogOpen(false)}>
               关闭
             </Button>
             <Button
-              variant="contained"
               size="small"
-              startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
+              variant="contained"
               onClick={handleRetryFailed}
               disabled={failedItems.length === 0 || retryFailedMut.isPending}
             >
-              {retryFailedMut.isPending ? "启动中..." : "一键重刮失败列表"}
+              一键重刮失败项
             </Button>
           </Box>
         </DialogActions>
       </Dialog>
 
-      {/* SQLite Task Runs & Items History Dialog */}
       <HistoryDialog
         open={historyDialogOpen}
         onClose={() => setHistoryDialogOpen(false)}
-        onInspectItem={(histItem) => handleOpenInspector(histItem)}
+        onInspectItem={(item) => handleOpenInspector(item)}
       />
     </Box>
   );

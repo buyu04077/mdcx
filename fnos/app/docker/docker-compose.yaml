@@ -3,6 +3,7 @@ version: "3.8"
 services:
   mdcx:
     image: ghcr.io/buyu04077/mdcx:latest
+    pull_policy: always
     container_name: mdcx
     restart: unless-stopped
     ports:

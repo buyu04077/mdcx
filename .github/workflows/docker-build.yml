@@ -115,12 +115,40 @@ jobs:
           test "${OWNER}" = "1000:1000"
           docker exec mdcx-smoke ls -la /data
 
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push verified image tags to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
       - name: Package fnOS native application (.fpk) via fnpack
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
           curl -fsSL -o "$HOME/.local/bin/fnpack" https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
           chmod +x "$HOME/.local/bin/fnpack"
+
+          # 锁定本次刚刚推送到 GHCR 的不可变 sha 标签，彻底避免飞牛安装新 .fpk 时复用本地旧 :latest 缓存
+          SHA_IMAGE="$(printf '%s\n' "${META_TAGS}" | grep -E ':sha-[0-9a-f]+$' | head -n 1 || true)"
+          if [ -n "${SHA_IMAGE}" ]; then
+            echo "Pinning fnOS .fpk compose image to ${SHA_IMAGE}"
+            sed -i "s|image: .*:latest|image: ${SHA_IMAGE}|g" fnos/app/docker/docker-compose.yaml
+          fi
+
           sed -i 's/\r$//' fnos/cmd/* fnos/manifest
           chmod +x fnos/cmd/*
           "$HOME/.local/bin/fnpack" build --directory ./fnos --nosign
@@ -146,21 +174,3 @@ jobs:
           name: mdcx-linux-amd64-image
           path: mdcx-linux-amd64.tar.gz
           retention-days: 14
-
-      - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push verified image tags to GHCR
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha

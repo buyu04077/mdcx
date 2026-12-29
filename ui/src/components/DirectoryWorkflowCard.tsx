@@ -123,14 +123,15 @@ export function DirectoryWorkflowCard({
   return (
     <Box
       sx={{
-        p: 2.25,
-        mb: 2.5,
-        borderRadius: 2,
-        border: `1px solid ${tokens.borderStrong}`,
-        bgcolor: tokens.surfaceSubtle,
+        p: 2,
+        mb: 2,
+        borderRadius: "20px",
+        border: `1px solid ${tokens.border}`,
+        bgcolor: tokens.surface,
+        boxShadow: tokens.cardShadow,
         display: "flex",
         flexDirection: "column",
-        gap: 2,
+        gap: 1.75,
       }}
     >
       {/* Header */}

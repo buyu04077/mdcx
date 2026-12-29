@@ -4,16 +4,12 @@ import { useState } from "react";
 import { client } from "@/client/client.gen";
 import { getWebSocketConnections } from "@/client/sdk.gen";
 import { KeyIcon } from "@/components/ObsidianIcons";
-import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
-import { useTheme } from "@/hooks/useTheme";
 
 export const Route = createFileRoute("/auth")({
   component: Auth,
 });
 
 function Auth() {
-  const { resolvedMode } = useTheme();
-  const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const { history } = useRouter();
   const navigate = useNavigate();
   const [inputValue, setInputValue] = useState("");
@@ -44,48 +40,63 @@ function Auth() {
   return (
     <Box
       sx={{
-        minHeight: "100vh",
+        minHeight: "100dvh",
         bgcolor: "background.default",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        p: 3,
+        p: 2.5,
       }}
     >
-      <Paper sx={{ width: "100%", maxWidth: 400, p: 3.5, display: "flex", flexDirection: "column", gap: 2.5 }}>
+      <Paper
+        sx={{
+          width: "100%",
+          maxWidth: 400,
+          p: 3,
+          borderRadius: "22px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 2.25,
+        }}
+      >
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
             <Box
               sx={{
-                width: 28,
-                height: 28,
-                borderRadius: 1.5,
-                bgcolor: tokens.accent,
-                color: tokens.accentFg,
+                width: 36,
+                height: 36,
+                borderRadius: "12px",
+                background: "linear-gradient(135deg, #1d4ed8 0%, #3b82f6 100%)",
+                color: "#ffffff",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontWeight: 700,
-                fontSize: "0.85rem",
+                fontWeight: 800,
+                fontSize: "0.95rem",
+                boxShadow: "0 6px 16px rgba(37, 99, 235, 0.25)",
               }}
             >
               M
             </Box>
-            <Typography variant="h5">连接 MDCx 服务端</Typography>
+            <Box>
+              <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.2 }}>
+                登录 MDCx
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                飞牛 NAS 媒体刮削与私有代理中心
+              </Typography>
+            </Box>
           </Box>
-          <Typography variant="caption" sx={{ color: "text.disabled", lineHeight: 1.6 }}>
-            请输入与服务端{" "}
-            <Box component="code" className="mono">
-              API_KEY
-            </Box>{" "}
-            环境变量一致的访问密钥以继续。
+          <Typography variant="caption" sx={{ color: "text.secondary", lineHeight: 1.6, mt: 0.5 }}>
+            请输入部署时设置的访问密钥（默认 <Box component="code" className="mono">mdcx-change-me</Box> 或环境变量{" "}
+            <Box component="code" className="mono">MDCX_API_KEY</Box>）。
           </Typography>
         </Box>
 
         {error && <Alert severity="error">{error}</Alert>}
 
         <TextField
-          label="API Key"
+          label="访问密钥 (API Key)"
           type="password"
           variant="outlined"
           size="small"
@@ -108,6 +119,7 @@ function Auth() {
           startIcon={<KeyIcon sx={{ fontSize: 15 }} />}
           onClick={handleSave}
           disabled={loading || !inputValue.trim()}
+          sx={{ py: 1.1, borderRadius: "14px", fontWeight: 700 }}
         >
           {loading ? "正在验证..." : "验证并进入工作台"}
         </Button>

@@ -241,17 +241,17 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
   };
 
   const cardSx = {
-    p: 2.25,
-    borderRadius: 2,
+    p: 2,
+    borderRadius: "20px",
     border: `1px solid ${tokens.border}`,
     bgcolor: tokens.surface,
     display: "flex",
     flexDirection: "column" as const,
-    gap: 2,
+    gap: 1.75,
   };
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2.25 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
       {/* 1. Directory Workflow Card */}
       <DirectoryWorkflowCard
         mediaPaths={mediaPaths}

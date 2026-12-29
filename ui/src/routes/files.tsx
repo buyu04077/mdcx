@@ -10,7 +10,6 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
   FormControlLabel,
   IconButton,
   InputAdornment,
@@ -18,12 +17,6 @@ import {
   MenuItem,
   Paper,
   Switch,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
   TextField,
   Tooltip,
   Typography,
@@ -31,7 +24,7 @@ import {
 } from "@mui/material";
 import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { AxiosError } from "axios";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -126,11 +119,11 @@ function formatSize(bytes?: number | null): string {
 }
 
 function formatDate(raw?: string | null): string {
-  if (!raw) return "—";
+  if (!raw) return "";
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return raw;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function extractHost(url: string): string {
@@ -220,9 +213,8 @@ const EMPTY_PROFILE_FORM: ProfileFormState = {
 function FilesPage() {
   const { resolvedMode } = useTheme();
   const muiTheme = useMuiTheme();
-  const isMobile = useMediaQuery(muiTheme.breakpoints.down("md"));
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("sm"), { noSsr: true });
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { showSuccess, showError, showInfo } = useToast();
   const privacyNonce = useScrapeStore((s) => s.privacyNonce);
@@ -242,7 +234,6 @@ function FilesPage() {
   const [kindFilter, setKindFilter] = useState<FilterKind>("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  // 默认定位到当前 media_path（若已配置为 webdav://）或首个可用 WebDAV / 本地根目录
   useEffect(() => {
     if (currentPath || !rootsQ.data) return;
     const { current_media_path, webdav_roots, local_roots } = rootsQ.data;
@@ -274,12 +265,10 @@ function FilesPage() {
     retry: false,
   });
 
-  // WebDAV Profile Dialog state
   const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [profileForm, setProfileForm] = useState<ProfileFormState>(EMPTY_PROFILE_FORM);
   const [testResult, setTestResult] = useState<WebDavTestResponse | null>(null);
 
-  // Operations dialogs
   const [mkdirOpen, setMkdirOpen] = useState(false);
   const [mkdirName, setMkdirName] = useState("");
 
@@ -291,20 +280,17 @@ function FilesPage() {
 
   const [deleteTargets, setDeleteTargets] = useState<string[]>([]);
 
-  // Text / NFO editor dialog
   const [textModalOpen, setTextModalOpen] = useState(false);
   const [textPath, setTextPath] = useState("");
   const [textName, setTextName] = useState("");
   const [textContent, setTextContent] = useState("");
   const [textLoading, setTextLoading] = useState(false);
 
-  // Privacy-locked image preview dialog
   const [previewItem, setPreviewItem] = useState<UnifiedFileItem | null>(null);
   const [previewRevealed, setPreviewRevealed] = useState(false);
   const [previewBlobUrl, setPreviewBlobUrl] = useState("");
   const [previewLoading, setPreviewLoading] = useState(false);
 
-  // Global H key immediately re-locks image preview
   useEffect(() => {
     if (privacyNonce > 0) {
       setPreviewRevealed(false);
@@ -343,7 +329,6 @@ function FilesPage() {
     };
   }, [previewItem, previewRevealed, showError]);
 
-  // Mutations
   const createProfileMut = useMutation({ mutationFn: apiCreateWebDavProfile });
   const updateProfileMut = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Parameters<typeof apiUpdateWebDavProfile>[1] }) =>
@@ -407,7 +392,6 @@ function FilesPage() {
     [items, selected],
   );
 
-  // Handlers
   const openCreateProfile = () => {
     setProfileForm(EMPTY_PROFILE_FORM);
     setTestResult(null);
@@ -619,7 +603,7 @@ function FilesPage() {
     try {
       await scrapeSingleMut.mutateAsync({ path: item.path });
       setRunning(true);
-      showSuccess(`已开始远程/单文件刮削「${item.name}」，可前往工作台或实时日志查看进度`);
+      showSuccess(`已开始单文件刮削「${item.name}」，可前往工作台或日志查看进度`);
     } catch (e) {
       showError(`启动单文件刮削失败: ${getErrDetail(e)}`);
     }
@@ -660,565 +644,533 @@ function FilesPage() {
 
   const localRoots = rootsQ.data?.local_roots || [];
   const webdavProfiles = rootsQ.data?.webdav_profiles || [];
+  const activeWebDavProfile = webdavProfiles.find(
+    (p) => currentPath.startsWith(`webdav://${p.id}/`) || currentPath === `webdav://${p.id}`,
+  );
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2, height: "100%" }}>
-      {/* Header */}
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1.5 }}>
-        <Box>
-          <Typography variant="h6" sx={{ fontWeight: 600, fontSize: "1.05rem", letterSpacing: "-0.015em" }}>
-            文件管理 · NAS WebDAV 远程存储
-          </Typography>
-          <Typography variant="caption" color="text.secondary">
-            原生接入 NAS WebDAV，支持服务端零流量移动/重命名、在线编辑 NFO 与直接远程刮削整理
-          </Typography>
-        </Box>
-        <Box sx={{ display: "flex", gap: 1 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+      {/* 1. Storage Sources Bento Card (Zero PC Sidebar, Zero Scrollbars) */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+              存储与文件
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              本地目录与 NAS WebDAV 统一管理，支持直接设为刮削源与编辑 NFO
+            </Typography>
+          </Box>
           <Button
-            variant="outlined"
+            variant="contained"
             size="small"
-            startIcon={<PlusIcon sx={{ fontSize: 15 }} />}
+            startIcon={<PlusIcon sx={{ fontSize: 14 }} />}
             onClick={openCreateProfile}
+            sx={{ borderRadius: 999, flexShrink: 0, px: 1.5 }}
           >
-            添加 WebDAV 源
-          </Button>
-          <Button variant="outlined" size="small" onClick={() => navigate({ to: "/" })}>
-            前往工作台
+            添加 NAS
           </Button>
         </Box>
-      </Box>
 
-      {/* Main Two-Pane Layout */}
-      <Box
-        sx={{
-          display: "grid",
-          gridTemplateColumns: { xs: "1fr", md: "260px minmax(0, 1fr)" },
-          gap: 2,
-          alignItems: "start",
-        }}
-      >
-        {/* Left Rail: Storage Sources */}
-        <Paper sx={{ p: 1.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
-          <Box>
-            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", px: 0.75, mb: 0.75 }}>
-              <Typography variant="caption" sx={{ fontWeight: 600, color: "text.secondary", letterSpacing: "0.04em" }}>
-                WEBDAV NAS 源 ({webdavProfiles.length})
-              </Typography>
-              <Tooltip title="新增 NAS WebDAV 源">
-                <IconButton size="small" onClick={openCreateProfile}>
-                  <PlusIcon sx={{ fontSize: 14 }} />
-                </IconButton>
-              </Tooltip>
-            </Box>
-
-            {webdavProfiles.length === 0 ? (
-              <Box
+        {/* Wrapping Storage Source Chips */}
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+          {localRoots.map((r) => {
+            const active = !isWebDav && currentPath.replace(/\\/g, "/").startsWith(r.path.replace(/\\/g, "/"));
+            return (
+              <Chip
+                key={r.id}
+                size="small"
+                icon={<ServerIcon sx={{ fontSize: 14 }} />}
+                label={`本地 · ${r.name}`}
+                onClick={() => setCurrentPath(r.path)}
                 sx={{
-                  p: 1.5,
-                  borderRadius: 1.5,
-                  border: `1px dashed ${tokens.borderStrong}`,
-                  textAlign: "center",
+                  height: 30,
+                  px: 0.5,
+                  fontSize: "0.75rem",
+                  fontWeight: active ? 700 : 500,
+                  bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
+                  color: active ? "#ffffff" : "text.primary",
+                  "& .MuiChip-icon": { color: active ? "#ffffff" : "text.secondary" },
+                  "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
+                }}
+              />
+            );
+          })}
+
+          {webdavProfiles.map((p) => {
+            const active = currentPath.startsWith(`webdav://${p.id}/`) || currentPath === `webdav://${p.id}`;
+            return (
+              <Chip
+                key={p.id}
+                size="small"
+                icon={<CloudIcon sx={{ fontSize: 14 }} />}
+                label={p.enabled ? `NAS · ${p.name}` : `NAS · ${p.name}（停用）`}
+                onClick={() => {
+                  if (p.enabled) setCurrentPath(`webdav://${p.id}/`);
+                  else openEditProfile(p);
+                }}
+                sx={{
+                  height: 30,
+                  px: 0.5,
+                  fontSize: "0.75rem",
+                  fontWeight: active ? 700 : 500,
+                  opacity: p.enabled ? 1 : 0.6,
+                  bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
+                  color: active ? "#ffffff" : "text.primary",
+                  "& .MuiChip-icon": { color: active ? "#ffffff" : tokens.accent },
+                  "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
+                }}
+              />
+            );
+          })}
+        </Box>
+
+        {/* Active WebDAV Quick Controls */}
+        {activeWebDavProfile && (
+          <Box
+            sx={{
+              px: 1.4,
+              py: 0.85,
+              borderRadius: "14px",
+              bgcolor: tokens.surfaceSubtle,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 1,
+            }}
+          >
+            <Box sx={{ minWidth: 0, flex: 1 }}>
+              <Typography variant="caption" className="mono" color="text.secondary" noWrap sx={{ display: "block" }}>
+                {extractHost(activeWebDavProfile.url)}
+                {activeWebDavProfile.root_path && activeWebDavProfile.root_path !== "/"
+                  ? activeWebDavProfile.root_path
+                  : ""}
+              </Typography>
+            </Box>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+              <Button
+                size="small"
+                variant="text"
+                startIcon={<GlobeIcon sx={{ fontSize: 13 }} />}
+                onClick={() => handleQuickTestProfile(activeWebDavProfile)}
+                sx={{ minWidth: "auto", px: 1, fontSize: "0.72rem" }}
+              >
+                测通
+              </Button>
+              <Button
+                size="small"
+                variant="text"
+                startIcon={<EditIcon sx={{ fontSize: 13 }} />}
+                onClick={() => openEditProfile(activeWebDavProfile)}
+                sx={{ minWidth: "auto", px: 1, fontSize: "0.72rem" }}
+              >
+                编辑
+              </Button>
+              <Button
+                size="small"
+                variant="text"
+                color="error"
+                startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
+                onClick={() => handleDeleteProfile(activeWebDavProfile)}
+                sx={{ minWidth: "auto", px: 1, fontSize: "0.72rem" }}
+              >
+                删除
+              </Button>
+            </Box>
+          </Box>
+        )}
+      </Paper>
+
+      {/* 2. Path Navigation & Directory Role Card */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Box
+          component="form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (pathInput.trim()) setCurrentPath(pathInput.trim());
+          }}
+          sx={{ display: "flex", alignItems: "center", gap: 0.75 }}
+        >
+          <TextField
+            size="small"
+            fullWidth
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            placeholder="输入本地路径或 webdav://<源ID>/路径"
+            slotProps={{ input: { className: "mono", sx: { fontSize: "0.78rem" } } }}
+          />
+          <Button type="submit" variant="outlined" size="small" sx={{ flexShrink: 0, px: 1.5 }}>
+            前往
+          </Button>
+          <Tooltip title="刷新当前目录">
+            <IconButton size="small" onClick={() => listQ.refetch()} sx={{ bgcolor: tokens.surfaceSubtle }}>
+              <RefreshIcon sx={{ fontSize: 16 }} />
+            </IconButton>
+          </Tooltip>
+        </Box>
+
+        {/* Scrollbar-free Breadcrumbs */}
+        <Box
+          className="no-scrollbar"
+          sx={{
+            px: 1.35,
+            py: 0.75,
+            borderRadius: "12px",
+            bgcolor: tokens.surfaceSubtle,
+            overflowX: "auto",
+          }}
+        >
+          <Breadcrumbs sx={{ fontSize: "0.75rem", "& .MuiBreadcrumbs-ol": { flexWrap: "nowrap" } }}>
+            <Link
+              underline="hover"
+              color={breadcrumbs.segments.length === 0 ? "text.primary" : "text.secondary"}
+              href="#"
+              className="mono"
+              sx={{ whiteSpace: "nowrap", fontWeight: breadcrumbs.segments.length === 0 ? 700 : 400 }}
+              onClick={(e) => {
+                e.preventDefault();
+                setCurrentPath(breadcrumbs.rootTarget);
+              }}
+            >
+              {breadcrumbs.rootLabel}
+            </Link>
+            {breadcrumbs.segments.map((seg, i) => (
+              <Link
+                key={seg.target}
+                underline="hover"
+                color={i === breadcrumbs.segments.length - 1 ? "text.primary" : "text.secondary"}
+                href="#"
+                className="mono"
+                sx={{ whiteSpace: "nowrap", fontWeight: i === breadcrumbs.segments.length - 1 ? 700 : 400 }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  setCurrentPath(seg.target);
                 }}
               >
-                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
-                  尚未配置 NAS WebDAV 源
-                </Typography>
+                {seg.label}
+              </Link>
+            ))}
+          </Breadcrumbs>
+        </Box>
+
+        {/* Directory Role Quick-Assign Strip */}
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.75 }}>
+          {isInMediaPaths ? (
+            <Chip
+              size="small"
+              label="已在待刮削目录"
+              onDelete={() => handleUpdateScrapeDirs({ remove_media_paths: [currentPath] }, "已从待刮削目录移除")}
+              sx={{
+                height: 28,
+                fontSize: "0.72rem",
+                fontWeight: 600,
+                bgcolor: "rgba(5, 150, 105, 0.12)",
+                color: tokens.ok,
+              }}
+            />
+          ) : (
+            <Button
+              variant="contained"
+              size="small"
+              disabled={!currentPath || updateScrapeDirsMut.isPending}
+              onClick={() => handleUpdateScrapeDirs({ add_media_paths: [currentPath] }, "已加入待刮削目录")}
+              startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
+              sx={{ height: 28, borderRadius: 999, fontSize: "0.73rem" }}
+            >
+              加入刮削目录
+            </Button>
+          )}
+
+          {isCurrentSuccessDir ? (
+            <Chip
+              size="small"
+              label="当前成功目录"
+              sx={{
+                height: 28,
+                fontSize: "0.72rem",
+                fontWeight: 600,
+                bgcolor: tokens.active,
+                color: tokens.accent,
+              }}
+            />
+          ) : (
+            <Button
+              variant="outlined"
+              size="small"
+              disabled={!currentPath || updateScrapeDirsMut.isPending}
+              onClick={() => handleUpdateScrapeDirs({ success_output_folder: currentPath }, "已设为整理成功目录")}
+              sx={{ height: 28, borderRadius: 999, fontSize: "0.73rem" }}
+            >
+              设为成功目录
+            </Button>
+          )}
+
+          <Typography variant="caption" color="text.disabled" className="mono" sx={{ ml: "auto" }}>
+            刮削源 {currentMediaPaths.length} 个
+          </Typography>
+        </Box>
+      </Paper>
+
+      {/* 3. Unified Touch-Friendly File Cards Container */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        {/* Search & Wrapping Filter Chips */}
+        <TextField
+          size="small"
+          fullWidth
+          placeholder="筛选当前目录文件名..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          slotProps={{
+            input: {
+              startAdornment: (
+                <InputAdornment position="start">
+                  <SearchIcon sx={{ fontSize: 15, color: "text.disabled" }} />
+                </InputAdornment>
+              ),
+            },
+          }}
+        />
+
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.75 }}>
+          {(
+            [
+              ["all", "全部"],
+              ["dir", "目录"],
+              ["video", "视频"],
+              ["text", "NFO/文本"],
+              ["image", "图片"],
+            ] as const
+          ).map(([k, label]) => {
+            const active = kindFilter === k;
+            return (
+              <Chip
+                key={k}
+                size="small"
+                label={label}
+                onClick={() => setKindFilter(k)}
+                sx={{
+                  height: 28,
+                  fontSize: "0.74rem",
+                  fontWeight: active ? 700 : 500,
+                  bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
+                  color: active ? "#ffffff" : "text.secondary",
+                  "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
+                }}
+              />
+            );
+          })}
+        </Box>
+
+        {/* Action Pills Bar */}
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.75 }}>
+          <input ref={fileInputRef} type="file" multiple hidden onChange={handleUploadChange} />
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={toggleSelectAll}
+            disabled={filteredItems.length === 0}
+            sx={{ borderRadius: 999, fontSize: "0.73rem" }}
+          >
+            {allSelected ? "取消全选" : "全选"}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<FolderPlusIcon sx={{ fontSize: 14 }} />}
+            onClick={() => {
+              setMkdirName("");
+              setMkdirOpen(true);
+            }}
+            sx={{ borderRadius: 999, fontSize: "0.73rem" }}
+          >
+            新建目录
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={uploadMut.isPending}
+            startIcon={<UploadIcon sx={{ fontSize: 14 }} />}
+            onClick={() => fileInputRef.current?.click()}
+            sx={{ borderRadius: 999, fontSize: "0.73rem" }}
+          >
+            {uploadMut.isPending ? "上传中..." : "上传"}
+          </Button>
+          {selected.size > 0 && (
+            <>
+              {selectedDirPaths.length > 0 && (
                 <Button
                   size="small"
                   variant="contained"
-                  onClick={openCreateProfile}
-                  startIcon={<PlusIcon sx={{ fontSize: 14 }} />}
-                >
-                  立即接入 NAS
-                </Button>
-              </Box>
-            ) : (
-              <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
-                {webdavProfiles.map((p) => {
-                  const active = currentPath.startsWith(`webdav://${p.id}/`) || currentPath === `webdav://${p.id}`;
-                  return (
-                    <Box
-                      key={p.id}
-                      onClick={() => {
-                        if (p.enabled) setCurrentPath(`webdav://${p.id}/`);
-                      }}
-                      sx={{
-                        p: 1,
-                        borderRadius: 1.5,
-                        cursor: p.enabled ? "pointer" : "not-allowed",
-                        opacity: p.enabled ? 1 : 0.55,
-                        border: `1px solid ${active ? tokens.borderStrong : tokens.border}`,
-                        bgcolor: active ? tokens.active : "transparent",
-                        transition: "border-color 140ms, background-color 140ms",
-                        "&:hover": {
-                          borderColor: tokens.borderStrong,
-                          bgcolor: active ? tokens.active : tokens.hover,
-                        },
-                      }}
-                    >
-                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 0.5 }}>
-                        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
-                          <CloudIcon
-                            sx={{ fontSize: 15, color: active ? tokens.accent : "text.secondary", flexShrink: 0 }}
-                          />
-                          <Typography variant="body2" noWrap sx={{ fontWeight: 500, fontSize: "0.82rem" }}>
-                            {p.name}
-                          </Typography>
-                        </Box>
-                        <Box sx={{ display: "flex", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
-                          <Tooltip title="测通">
-                            <IconButton size="small" onClick={() => handleQuickTestProfile(p)}>
-                              <GlobeIcon sx={{ fontSize: 13 }} />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="编辑">
-                            <IconButton size="small" onClick={() => openEditProfile(p)}>
-                              <EditIcon sx={{ fontSize: 13 }} />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="删除">
-                            <IconButton size="small" onClick={() => handleDeleteProfile(p)}>
-                              <TrashIcon sx={{ fontSize: 13 }} />
-                            </IconButton>
-                          </Tooltip>
-                        </Box>
-                      </Box>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        noWrap
-                        className="mono"
-                        sx={{ display: "block", fontSize: "0.7rem", mt: 0.25 }}
-                      >
-                        {extractHost(p.url)}
-                        {p.root_path && p.root_path !== "/" ? p.root_path : ""}
-                      </Typography>
-                    </Box>
-                  );
-                })}
-              </Box>
-            )}
-          </Box>
-
-          <Divider />
-
-          <Box>
-            <Typography
-              variant="caption"
-              sx={{
-                fontWeight: 600,
-                color: "text.secondary",
-                letterSpacing: "0.04em",
-                px: 0.75,
-                display: "block",
-                mb: 0.75,
-              }}
-            >
-              本地安全目录 ({localRoots.length})
-            </Typography>
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
-              {localRoots.map((r) => {
-                const active = !isWebDav && currentPath.replace(/\\/g, "/").startsWith(r.path.replace(/\\/g, "/"));
-                return (
-                  <Box
-                    key={r.id}
-                    onClick={() => setCurrentPath(r.path)}
-                    sx={{
-                      px: 1,
-                      py: 0.85,
-                      borderRadius: 1.5,
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 0.75,
-                      border: `1px solid ${active ? tokens.borderStrong : "transparent"}`,
-                      bgcolor: active ? tokens.active : "transparent",
-                      "&:hover": { bgcolor: active ? tokens.active : tokens.hover },
-                    }}
-                  >
-                    <ServerIcon
-                      sx={{ fontSize: 15, color: active ? tokens.accent : "text.secondary", flexShrink: 0 }}
-                    />
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography variant="body2" noWrap sx={{ fontSize: "0.8rem", fontWeight: active ? 600 : 400 }}>
-                        {r.name}
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        color="text.disabled"
-                        noWrap
-                        className="mono"
-                        sx={{ display: "block", fontSize: "0.68rem" }}
-                      >
-                        {r.path}
-                      </Typography>
-                    </Box>
-                  </Box>
-                );
-              })}
-            </Box>
-          </Box>
-        </Paper>
-
-        {/* Right Workspace: File Manager */}
-        <Paper sx={{ p: 2, display: "flex", flexDirection: "column", gap: 1.5, minWidth: 0 }}>
-          {/* Path & Scrape Target Bar */}
-          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1 }}>
-            <Chip
-              size="small"
-              icon={isWebDav ? <CloudIcon sx={{ fontSize: 13 }} /> : <ServerIcon sx={{ fontSize: 13 }} />}
-              label={isWebDav ? "WebDAV 远程" : "本地存储"}
-              color={isWebDav ? "primary" : "default"}
-              variant={isWebDav ? "filled" : "outlined"}
-              sx={{ height: 24, fontSize: "0.72rem" }}
-            />
-            <Box
-              component="form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (pathInput.trim()) setCurrentPath(pathInput.trim());
-              }}
-              sx={{ display: "flex", flex: 1, minWidth: 220, gap: 0.75 }}
-            >
-              <TextField
-                size="small"
-                fullWidth
-                value={pathInput}
-                onChange={(e) => setPathInput(e.target.value)}
-                placeholder="输入本地路径或 webdav://<源ID>/路径"
-                slotProps={{ input: { className: "mono", sx: { fontSize: "0.78rem" } } }}
-              />
-              <Button type="submit" variant="outlined" size="small">
-                前往
-              </Button>
-            </Box>
-            <Tooltip title="刷新当前目录">
-              <IconButton size="small" onClick={() => listQ.refetch()}>
-                <RefreshIcon sx={{ fontSize: 16 }} />
-              </IconButton>
-            </Tooltip>
-          </Box>
-
-          {/* Directory Role Quick-Assign Bar */}
-          <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.75 }}>
-            {isInMediaPaths ? (
-              <Chip
-                size="small"
-                label="已在待刮削目录"
-                color="success"
-                variant="outlined"
-                onDelete={() => handleUpdateScrapeDirs({ remove_media_paths: [currentPath] }, "已从待刮削目录移除")}
-                sx={{ height: 26, fontSize: "0.72rem" }}
-              />
-            ) : (
-              <Button
-                variant="contained"
-                size="small"
-                disabled={!currentPath || updateScrapeDirsMut.isPending}
-                onClick={() => handleUpdateScrapeDirs({ add_media_paths: [currentPath] }, "已加入待刮削目录")}
-                startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
-                sx={{ height: 26, fontSize: "0.73rem" }}
-              >
-                加入刮削目录
-              </Button>
-            )}
-
-            {isCurrentSuccessDir ? (
-              <Chip
-                size="small"
-                label="当前成功目录"
-                color="primary"
-                variant="filled"
-                sx={{ height: 26, fontSize: "0.72rem" }}
-              />
-            ) : (
-              <Button
-                variant="outlined"
-                size="small"
-                disabled={!currentPath || updateScrapeDirsMut.isPending}
-                onClick={() => handleUpdateScrapeDirs({ success_output_folder: currentPath }, "已设为整理成功目录")}
-                sx={{ height: 26, fontSize: "0.73rem" }}
-              >
-                设为成功目录
-              </Button>
-            )}
-
-            <Typography variant="caption" color="text.disabled" className="mono" sx={{ ml: "auto" }}>
-              已选刮削源 {currentMediaPaths.length} 个
-            </Typography>
-          </Box>
-
-          {/* Breadcrumb Bar */}
-          <Box
-            sx={{
-              px: 1.25,
-              py: 0.65,
-              borderRadius: 1.5,
-              bgcolor: tokens.surfaceSubtle,
-              border: `1px solid ${tokens.border}`,
-              overflowX: "auto",
-            }}
-          >
-            <Breadcrumbs sx={{ fontSize: "0.75rem", flexWrap: "nowrap" }}>
-              <Link
-                underline="hover"
-                color={breadcrumbs.segments.length === 0 ? "text.primary" : "text.secondary"}
-                href="#"
-                className="mono"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setCurrentPath(breadcrumbs.rootTarget);
-                }}
-              >
-                {breadcrumbs.rootLabel}
-              </Link>
-              {breadcrumbs.segments.map((seg, i) => (
-                <Link
-                  key={seg.target}
-                  underline="hover"
-                  color={i === breadcrumbs.segments.length - 1 ? "text.primary" : "text.secondary"}
-                  href="#"
-                  className="mono"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setCurrentPath(seg.target);
+                  disabled={updateScrapeDirsMut.isPending}
+                  startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
+                  onClick={() => {
+                    handleUpdateScrapeDirs(
+                      { add_media_paths: selectedDirPaths },
+                      `已批量加入 ${selectedDirPaths.length} 个待刮削目录`,
+                    );
+                    setSelected(new Set());
                   }}
+                  sx={{ borderRadius: 999, fontSize: "0.73rem" }}
                 >
-                  {seg.label}
-                </Link>
-              ))}
-            </Breadcrumbs>
-          </Box>
-
-          {/* Action Toolbar */}
-          <Box
-            sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 1 }}
-          >
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-              <TextField
-                size="small"
-                placeholder="筛选文件名..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                sx={{ width: 185 }}
-                slotProps={{
-                  input: {
-                    startAdornment: (
-                      <InputAdornment position="start">
-                        <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
-                      </InputAdornment>
-                    ),
-                  },
-                }}
-              />
-              {(
-                [
-                  ["all", "全部"],
-                  ["dir", "目录"],
-                  ["video", "视频"],
-                  ["text", "NFO/文本"],
-                  ["image", "图片"],
-                ] as const
-              ).map(([k, label]) => (
-                <Chip
-                  key={k}
-                  size="small"
-                  label={label}
-                  variant={kindFilter === k ? "filled" : "outlined"}
-                  color={kindFilter === k ? "primary" : "default"}
-                  onClick={() => setKindFilter(k)}
-                  sx={{ height: 24, fontSize: "0.72rem" }}
-                />
-              ))}
-            </Box>
-
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
-              <input ref={fileInputRef} type="file" multiple hidden onChange={handleUploadChange} />
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<FolderPlusIcon sx={{ fontSize: 15 }} />}
-                onClick={() => {
-                  setMkdirName("");
-                  setMkdirOpen(true);
-                }}
-              >
-                新建文件夹
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                disabled={uploadMut.isPending}
-                startIcon={<UploadIcon sx={{ fontSize: 15 }} />}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {uploadMut.isPending ? "上传中..." : "上传文件"}
-              </Button>
-              {selected.size > 0 && (
-                <>
-                  {selectedDirPaths.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="contained"
-                      disabled={updateScrapeDirsMut.isPending}
-                      startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
-                      onClick={() => {
-                        handleUpdateScrapeDirs(
-                          { add_media_paths: selectedDirPaths },
-                          `已批量加入 ${selectedDirPaths.length} 个待刮削目录`,
-                        );
-                        setSelected(new Set());
-                      }}
-                    >
-                      批量加入刮削 ({selectedDirPaths.length})
-                    </Button>
-                  )}
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<MoveIcon sx={{ fontSize: 14 }} />}
-                    onClick={() => {
-                      setMoveSources(Array.from(selected));
-                      setMoveDest(currentPath);
-                    }}
-                  >
-                    移动 ({selected.size})
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    color="error"
-                    startIcon={<TrashIcon sx={{ fontSize: 14 }} />}
-                    onClick={() => setDeleteTargets(Array.from(selected))}
-                  >
-                    删除 ({selected.size})
-                  </Button>
-                </>
-              )}
-            </Box>
-          </Box>
-
-          {/* Status / Error */}
-          {listQ.isLoading && (
-            <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
-              <CircularProgress size={22} />
-            </Box>
-          )}
-
-          {listQ.error && (
-            <Alert
-              severity="error"
-              action={
-                <Button size="small" color="inherit" onClick={() => listQ.refetch()}>
-                  重试
+                  加入刮削 ({selectedDirPaths.length})
                 </Button>
-              }
-            >
-              {getErrDetail(listQ.error)}
-            </Alert>
+              )}
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<MoveIcon sx={{ fontSize: 13 }} />}
+                onClick={() => {
+                  setMoveSources(Array.from(selected));
+                  setMoveDest(currentPath);
+                }}
+                sx={{ borderRadius: 999, fontSize: "0.73rem" }}
+              >
+                移动 ({selected.size})
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                color="error"
+                startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
+                onClick={() => setDeleteTargets(Array.from(selected))}
+                sx={{ borderRadius: 999, fontSize: "0.73rem" }}
+              >
+                删除 ({selected.size})
+              </Button>
+            </>
           )}
+        </Box>
 
-          {/* File Table (Desktop) / Compact Touch Cards (Mobile) */}
-          {!listQ.isLoading && !listQ.error && isMobile ? (
-            <Box
-              sx={{
-                border: `1px solid ${tokens.border}`,
-                borderRadius: 1.5,
-                maxHeight: "calc(100dvh - 340px)",
-                minHeight: 220,
-                overflowY: "auto",
-                p: 1,
-                display: "flex",
-                flexDirection: "column",
-                gap: 0.85,
-              }}
-            >
-              {filteredItems.length === 0 ? (
-                <Typography variant="caption" color="text.disabled" sx={{ py: 5, textAlign: "center" }}>
+        {/* Loading / Error */}
+        {listQ.isLoading && (
+          <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}>
+            <CircularProgress size={22} />
+          </Box>
+        )}
+
+        {listQ.error && (
+          <Alert
+            severity="error"
+            action={
+              <Button size="small" color="inherit" onClick={() => listQ.refetch()}>
+                重试
+              </Button>
+            }
+          >
+            {getErrDetail(listQ.error)}
+          </Alert>
+        )}
+
+        {/* Unified Card List */}
+        {!listQ.isLoading && !listQ.error && (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 0.9 }}>
+            {filteredItems.length === 0 ? (
+              <Box sx={{ py: 6, textAlign: "center" }}>
+                <Typography variant="body2" color="text.disabled">
                   {items.length === 0 ? "当前目录为空" : "没有匹配当前筛选条件的文件"}
                 </Typography>
-              ) : (
-                filteredItems.map((item) => {
-                  const ext = getExt(item.name);
-                  const isDir = item.type === "directory";
-                  const isVideo = !isDir && VIDEO_EXTS.has(ext);
-                  const isImage = !isDir && IMAGE_EXTS.has(ext);
-                  const isText = !isDir && TEXT_EXTS.has(ext);
-                  const checked = selected.has(item.path);
-                  return (
+              </Box>
+            ) : (
+              filteredItems.map((item) => {
+                const ext = getExt(item.name);
+                const isDir = item.type === "directory";
+                const isVideo = !isDir && VIDEO_EXTS.has(ext);
+                const isImage = !isDir && IMAGE_EXTS.has(ext);
+                const isText = !isDir && TEXT_EXTS.has(ext);
+                const checked = selected.has(item.path);
+                const modTime = formatDate(item.last_modified);
+
+                return (
+                  <Box
+                    key={item.path}
+                    sx={{
+                      p: 1.25,
+                      borderRadius: "15px",
+                      border: checked ? `1.5px solid ${tokens.accent}` : `1px solid ${tokens.border}`,
+                      bgcolor: checked ? tokens.active : tokens.surfaceSubtle,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 0.65,
+                      transition: "border-color 0.15s ease, background-color 0.15s ease",
+                    }}
+                  >
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.85, minWidth: 0 }}>
+                      <Checkbox
+                        size="small"
+                        checked={checked}
+                        onChange={() => toggleSelect(item.path)}
+                        sx={{ p: 0.35 }}
+                      />
+                      <Box
+                        onClick={() => {
+                          if (isDir) setCurrentPath(item.path);
+                          else if (isText) handleOpenText(item);
+                          else if (isImage) {
+                            setPreviewItem(item);
+                            setPreviewRevealed(false);
+                          }
+                        }}
+                        sx={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 1,
+                          flex: 1,
+                          minWidth: 0,
+                          cursor: isDir || isText || isImage ? "pointer" : "default",
+                        }}
+                      >
+                        {isDir ? (
+                          <FolderIcon sx={{ fontSize: 18, color: tokens.accent, flexShrink: 0 }} />
+                        ) : isVideo ? (
+                          <FilmIcon sx={{ fontSize: 18, color: tokens.ok, flexShrink: 0 }} />
+                        ) : isImage ? (
+                          <ImageIcon sx={{ fontSize: 18, color: tokens.warn, flexShrink: 0 }} />
+                        ) : (
+                          <FileIcon sx={{ fontSize: 18, color: "text.secondary", flexShrink: 0 }} />
+                        )}
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          className={isDir ? undefined : "mono"}
+                          sx={{ fontSize: "0.84rem", fontWeight: isDir ? 700 : 500 }}
+                        >
+                          {item.name}
+                        </Typography>
+                      </Box>
+                    </Box>
+
                     <Box
-                      key={item.path}
                       sx={{
-                        p: 1.1,
-                        borderRadius: 1.5,
-                        border: `1px solid ${checked ? tokens.borderStrong : tokens.border}`,
-                        bgcolor: checked ? tokens.active : tokens.surfaceSubtle,
                         display: "flex",
-                        flexDirection: "column",
-                        gap: 0.6,
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 1,
+                        pl: 3.75,
                       }}
                     >
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
-                        <Checkbox
-                          size="small"
-                          checked={checked}
-                          onChange={() => toggleSelect(item.path)}
-                          sx={{ p: 0.35 }}
-                        />
-                        <Box
-                          onClick={() => {
-                            if (isDir) setCurrentPath(item.path);
-                            else if (isText) handleOpenText(item);
-                            else if (isImage) {
-                              setPreviewItem(item);
-                              setPreviewRevealed(false);
-                            }
-                          }}
-                          sx={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 0.85,
-                            flex: 1,
-                            minWidth: 0,
-                            cursor: isDir || isText || isImage ? "pointer" : "default",
-                          }}
-                        >
-                          {isDir ? (
-                            <FolderIcon sx={{ fontSize: 17, color: tokens.accent, flexShrink: 0 }} />
-                          ) : isVideo ? (
-                            <FilmIcon sx={{ fontSize: 17, color: tokens.ok, flexShrink: 0 }} />
-                          ) : isImage ? (
-                            <ImageIcon sx={{ fontSize: 17, color: tokens.warn, flexShrink: 0 }} />
-                          ) : (
-                            <FileIcon sx={{ fontSize: 17, color: "text.secondary", flexShrink: 0 }} />
-                          )}
-                          <Typography
-                            variant="body2"
-                            noWrap
-                            className={isDir ? undefined : "mono"}
-                            sx={{ fontSize: "0.82rem", fontWeight: isDir ? 600 : 450 }}
-                          >
-                            {item.name}
-                          </Typography>
-                        </Box>
-                      </Box>
+                      <Typography variant="caption" color="text.disabled" className="mono" noWrap>
+                        {isDir ? "文件夹" : formatSize(item.size)}
+                        {modTime ? ` · ${modTime}` : ""}
+                      </Typography>
 
-                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", pl: 3.5 }}>
-                        <Typography variant="caption" color="text.disabled" className="mono">
-                          {isDir ? "文件夹" : formatSize(item.size)}
-                        </Typography>
-                        <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.35 }}>
-                          {isVideo && (
+                      <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.25, flexShrink: 0 }}>
+                        {isVideo && (
+                          <Tooltip title="立即单文件刮削">
                             <IconButton size="small" color="primary" onClick={() => handleSingleScrape(item)}>
                               <PlayIcon sx={{ fontSize: 14 }} />
                             </IconButton>
-                          )}
-                          {isText && (
+                          </Tooltip>
+                        )}
+                        {isText && (
+                          <Tooltip title="在线编辑 NFO/文本">
                             <IconButton size="small" onClick={() => handleOpenText(item)}>
                               <EditIcon sx={{ fontSize: 14 }} />
                             </IconButton>
-                          )}
-                          {isImage && (
+                          </Tooltip>
+                        )}
+                        {isImage && (
+                          <Tooltip title="隐私预览（默认隐藏）">
                             <IconButton
                               size="small"
                               onClick={() => {
@@ -1228,7 +1180,9 @@ function FilesPage() {
                             >
                               <EyeIcon sx={{ fontSize: 14 }} />
                             </IconButton>
-                          )}
+                          </Tooltip>
+                        )}
+                        <Tooltip title="重命名">
                           <IconButton
                             size="small"
                             onClick={() => {
@@ -1238,6 +1192,8 @@ function FilesPage() {
                           >
                             <EditIcon sx={{ fontSize: 14 }} />
                           </IconButton>
+                        </Tooltip>
+                        <Tooltip title="移动到">
                           <IconButton
                             size="small"
                             onClick={() => {
@@ -1247,230 +1203,61 @@ function FilesPage() {
                           >
                             <MoveIcon sx={{ fontSize: 14 }} />
                           </IconButton>
+                        </Tooltip>
+                        {!isDir && (
+                          <Tooltip title="下载到本地">
+                            <IconButton
+                              size="small"
+                              onClick={() =>
+                                apiDownloadFile(item.path, item.name).catch((e) =>
+                                  showError(`下载失败: ${getErrDetail(e)}`),
+                                )
+                              }
+                            >
+                              <DownloadIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                        <Tooltip title="删除">
                           <IconButton size="small" color="error" onClick={() => setDeleteTargets([item.path])}>
                             <TrashIcon sx={{ fontSize: 14 }} />
                           </IconButton>
-                        </Box>
+                        </Tooltip>
                       </Box>
                     </Box>
-                  );
-                })
-              )}
-            </Box>
-          ) : !listQ.isLoading && !listQ.error && (
-            <TableContainer
-              sx={{
-                border: `1px solid ${tokens.border}`,
-                borderRadius: 1.5,
-                maxHeight: "calc(100vh - 330px)",
-                overflowX: "hidden",
-              }}
-            >
-              <Table
-                size="small"
-                stickyHeader
-                sx={{
-                  tableLayout: "fixed",
-                  width: "100%",
-                  "& .MuiTableCell-root": { py: 0.85, px: 1.25 },
-                }}
-              >
-                <TableHead>
-                  <TableRow>
-                    <TableCell padding="checkbox" sx={{ width: 42, px: "6px !important" }}>
-                      <Checkbox
-                        size="small"
-                        checked={allSelected}
-                        indeterminate={selected.size > 0 && !allSelected}
-                        onChange={toggleSelectAll}
-                      />
-                    </TableCell>
-                    <TableCell>名称</TableCell>
-                    <TableCell align="right" sx={{ width: 84 }}>
-                      大小
-                    </TableCell>
-                    <TableCell sx={{ width: 138 }}>修改时间</TableCell>
-                    <TableCell align="right" sx={{ width: 156 }}>
-                      操作
-                    </TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {filteredItems.length === 0 ? (
-                    <TableRow>
-                      <TableCell colSpan={5} align="center" sx={{ py: 5 }}>
-                        <Typography variant="caption" color="text.disabled">
-                          {items.length === 0 ? "当前目录为空" : "没有匹配当前筛选条件的文件"}
-                        </Typography>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
-                    filteredItems.map((item) => {
-                      const ext = getExt(item.name);
-                      const isDir = item.type === "directory";
-                      const isVideo = !isDir && VIDEO_EXTS.has(ext);
-                      const isImage = !isDir && IMAGE_EXTS.has(ext);
-                      const isText = !isDir && TEXT_EXTS.has(ext);
-                      const checked = selected.has(item.path);
+                  </Box>
+                );
+              })
+            )}
+          </Box>
+        )}
 
-                      return (
-                        <TableRow key={item.path} hover selected={checked}>
-                          <TableCell padding="checkbox" sx={{ px: "6px !important" }}>
-                            <Checkbox size="small" checked={checked} onChange={() => toggleSelect(item.path)} />
-                          </TableCell>
-                          <TableCell sx={{ overflow: "hidden" }}>
-                            <Box
-                              onClick={() => {
-                                if (isDir) setCurrentPath(item.path);
-                                else if (isText) handleOpenText(item);
-                                else if (isImage) {
-                                  setPreviewItem(item);
-                                  setPreviewRevealed(false);
-                                }
-                              }}
-                              sx={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 1,
-                                cursor: isDir || isText || isImage ? "pointer" : "default",
-                                minWidth: 0,
-                              }}
-                            >
-                              {isDir ? (
-                                <FolderIcon sx={{ fontSize: 16, color: tokens.accent, flexShrink: 0 }} />
-                              ) : isVideo ? (
-                                <FilmIcon sx={{ fontSize: 16, color: tokens.ok, flexShrink: 0 }} />
-                              ) : isImage ? (
-                                <ImageIcon sx={{ fontSize: 16, color: tokens.warn, flexShrink: 0 }} />
-                              ) : (
-                                <FileIcon sx={{ fontSize: 16, color: "text.secondary", flexShrink: 0 }} />
-                              )}
-                              <Typography
-                                variant="body2"
-                                noWrap
-                                className={isDir ? undefined : "mono"}
-                                sx={{
-                                  fontSize: "0.8rem",
-                                  fontWeight: isDir ? 500 : 400,
-                                  "&:hover": isDir || isText || isImage ? { color: tokens.accent } : undefined,
-                                }}
-                              >
-                                {item.name}
-                              </Typography>
-                            </Box>
-                          </TableCell>
-                          <TableCell align="right">
-                            <Typography variant="caption" color="text.secondary" className="mono">
-                              {isDir ? "—" : formatSize(item.size)}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            <Typography variant="caption" color="text.secondary" className="mono">
-                              {formatDate(item.last_modified)}
-                            </Typography>
-                          </TableCell>
-                          <TableCell align="right">
-                            <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.25 }}>
-                              {isVideo && (
-                                <Tooltip title="立即单文件刮削此视频">
-                                  <IconButton size="small" color="primary" onClick={() => handleSingleScrape(item)}>
-                                    <PlayIcon sx={{ fontSize: 13 }} />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                              {isText && (
-                                <Tooltip title="在线编辑 NFO/文本">
-                                  <IconButton size="small" onClick={() => handleOpenText(item)}>
-                                    <EditIcon sx={{ fontSize: 14 }} />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                              {isImage && (
-                                <Tooltip title="安全预览（默认隐藏）">
-                                  <IconButton
-                                    size="small"
-                                    onClick={() => {
-                                      setPreviewItem(item);
-                                      setPreviewRevealed(false);
-                                    }}
-                                  >
-                                    <EyeIcon sx={{ fontSize: 14 }} />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                              <Tooltip title="重命名">
-                                <IconButton
-                                  size="small"
-                                  onClick={() => {
-                                    setRenameTarget(item);
-                                    setRenameValue(item.name);
-                                  }}
-                                >
-                                  <EditIcon sx={{ fontSize: 14 }} />
-                                </IconButton>
-                              </Tooltip>
-                              <Tooltip title="移动到...">
-                                <IconButton
-                                  size="small"
-                                  onClick={() => {
-                                    setMoveSources([item.path]);
-                                    setMoveDest(currentPath);
-                                  }}
-                                >
-                                  <MoveIcon sx={{ fontSize: 14 }} />
-                                </IconButton>
-                              </Tooltip>
-                              {!isDir && (
-                                <Tooltip title="下载到本地">
-                                  <IconButton
-                                    size="small"
-                                    onClick={() =>
-                                      apiDownloadFile(item.path, item.name).catch((e) =>
-                                        showError(`下载失败: ${getErrDetail(e)}`),
-                                      )
-                                    }
-                                  >
-                                    <DownloadIcon sx={{ fontSize: 14 }} />
-                                  </IconButton>
-                                </Tooltip>
-                              )}
-                              <Tooltip title="删除">
-                                <IconButton size="small" color="error" onClick={() => setDeleteTargets([item.path])}>
-                                  <TrashIcon sx={{ fontSize: 14 }} />
-                                </IconButton>
-                              </Tooltip>
-                            </Box>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })
-                  )}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          )}
-
-          {/* Footer stats */}
-          {!listQ.isLoading && !listQ.error && (
-            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <Typography variant="caption" color="text.secondary" className="mono">
-                共 {filteredItems.length} 项
-                {listQ.data && listQ.data.total > items.length
-                  ? `（总计 ${listQ.data.total} 项，已截断显示前 1000 项）`
-                  : ""}
+        {/* Footer stats */}
+        {!listQ.isLoading && !listQ.error && (
+          <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
+            <Typography variant="caption" color="text.secondary" className="mono">
+              共 {filteredItems.length} 项
+              {listQ.data && listQ.data.total > items.length
+                ? `（总计 ${listQ.data.total} 项，已显示前 1000 项）`
+                : ""}
+            </Typography>
+            {isWebDav && (
+              <Typography variant="caption" color="text.disabled">
+                同 WebDAV 源内移动/整理均通过 NAS 服务端原生 MOVE 执行
               </Typography>
-              {isWebDav && (
-                <Typography variant="caption" color="text.disabled">
-                  提示：同 WebDAV 源内移动/重命名/刮削整理均通过 NAS 服务端原生 MOVE 执行，不消耗本地带宽
-                </Typography>
-              )}
-            </Box>
-          )}
-        </Paper>
-      </Box>
+            )}
+          </Box>
+        )}
+      </Paper>
 
       {/* Dialog 1: Create / Edit WebDAV Profile */}
-      <Dialog open={profileDialogOpen} onClose={() => setProfileDialogOpen(false)} maxWidth="sm" fullWidth>
+      <Dialog
+        open={profileDialogOpen}
+        onClose={() => setProfileDialogOpen(false)}
+        maxWidth="sm"
+        fullWidth
+        fullScreen={isMobile}
+      >
         <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           {profileForm.editingId ? "编辑 WebDAV NAS 存储源" : "添加 WebDAV NAS 存储源"}
           <IconButton size="small" onClick={() => setProfileDialogOpen(false)}>
@@ -1681,7 +1468,13 @@ function FilesPage() {
       </Dialog>
 
       {/* Dialog 4: Move */}
-      <Dialog open={moveSources.length > 0} onClose={() => setMoveSources([])} maxWidth="sm" fullWidth>
+      <Dialog
+        open={moveSources.length > 0}
+        onClose={() => setMoveSources([])}
+        maxWidth="sm"
+        fullWidth
+        fullScreen={isMobile}
+      >
         <DialogTitle>移动 {moveSources.length} 项到目标目录</DialogTitle>
         <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1.5, pt: "10px !important" }}>
           <TextField
@@ -1748,7 +1541,13 @@ function FilesPage() {
       </Dialog>
 
       {/* Dialog 6: Text / NFO Editor */}
-      <Dialog open={textModalOpen} onClose={() => setTextModalOpen(false)} maxWidth="md" fullWidth>
+      <Dialog
+        open={textModalOpen}
+        onClose={() => setTextModalOpen(false)}
+        maxWidth="md"
+        fullWidth
+        fullScreen={isMobile}
+      >
         <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="subtitle2" noWrap>
@@ -1810,7 +1609,7 @@ function FilesPage() {
               sx={{
                 py: 6,
                 px: 2,
-                borderRadius: 1.5,
+                borderRadius: "16px",
                 border: `1px dashed ${tokens.borderStrong}`,
                 bgcolor: tokens.surfaceSubtle,
                 textAlign: "center",
@@ -1818,7 +1617,7 @@ function FilesPage() {
             >
               <EyeOffIcon sx={{ fontSize: 28, color: "text.disabled", mb: 1 }} />
               <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                隐私锁已启用：图片默认不加载，按 H 键可随时一键隐藏
+                隐私锁已启用：图片默认不加载，点击下方按钮可临时查看
               </Typography>
               <Button
                 size="small"
@@ -1839,7 +1638,7 @@ function FilesPage() {
                 component="img"
                 src={previewBlobUrl}
                 alt={previewItem?.name}
-                sx={{ maxWidth: "100%", maxHeight: 440, borderRadius: 1.5, border: `1px solid ${tokens.border}` }}
+                sx={{ maxWidth: "100%", maxHeight: 440, borderRadius: "14px", border: `1px solid ${tokens.border}` }}
               />
             </Box>
           ) : null}

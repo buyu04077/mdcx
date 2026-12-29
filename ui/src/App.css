@@ -23,6 +23,18 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 彻底隐藏横向胶囊/筛选条/面包屑的原生丑滚动条，保留触摸与滚轮横滑 */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
 @keyframes obsidianPulse {
   0%,
   100% {
@@ -37,7 +49,7 @@ body {
   animation: obsidianPulse 1.8s ease-in-out infinite;
 }
 
-/* 飞牛手机 App / 移动端输入体验优化：防止 iOS/WebView 聚焦输入框自动放大页面 */
+/* 飞牛手机 App / 移动端输入防自动缩放 */
 @media (max-width: 899px) {
   input,
   textarea,

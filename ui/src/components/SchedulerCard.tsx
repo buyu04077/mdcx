@@ -89,8 +89,8 @@ export function SchedulerCard() {
   return (
     <Paper
       sx={{
-        p: 2.25,
-        borderRadius: 2,
+        p: 2,
+        borderRadius: "20px",
         border: `1px solid ${tokens.border}`,
         bgcolor: tokens.surface,
         display: "flex",

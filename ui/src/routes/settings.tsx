@@ -2,6 +2,7 @@ import {
   Alert,
   Box,
   Button,
+  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -10,9 +11,6 @@ import {
   FormControl,
   IconButton,
   InputAdornment,
-  List,
-  ListItemButton,
-  ListItemText,
   MenuItem,
   Paper,
   Select,
@@ -24,7 +22,7 @@ import { Form } from "@rjsf/mui";
 import type { RJSFSchema, UiSchema } from "@rjsf/utils";
 import validator from "@rjsf/validator-ajv8";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AxiosError } from "axios";
 import { useEffect, useMemo, useState } from "react";
 import { apiListConfigs } from "@/api/studioApi";
@@ -42,7 +40,16 @@ import {
 import type { Config } from "@/client/types.gen";
 import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
 import { fields } from "@/components/form";
-import { CloseIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
+import {
+  ChevronRightIcon,
+  CloseIcon,
+  InfoCircleIcon,
+  PlusIcon,
+  RefreshIcon,
+  SearchIcon,
+  TrashIcon,
+  WrenchIcon,
+} from "@/components/ObsidianIcons";
 import { SchedulerCard } from "@/components/SchedulerCard";
 import { SimpleSettingsView } from "@/components/SimpleSettingsView";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
@@ -287,6 +294,7 @@ const CATEGORIES: readonly SettingCategory[] = [
 function SettingsComponent() {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
+  const navigate = useNavigate();
   const { showSuccess, showError } = useToast();
   const queryClient = useQueryClient();
 
@@ -323,7 +331,6 @@ function SettingsComponent() {
   const fullSchema = schemaQ.data as RJSFSchema | undefined;
   const fullUiSchema = (uiSchemaQ.data as UiSchema | undefined) ?? {};
 
-  // Compute dynamic categories including any unmapped keys from schema (excluding dead desktop keys)
   const categories = useMemo(() => {
     if (!fullSchema?.properties) return CATEGORIES;
     const mappedKeys = new Set(CATEGORIES.flatMap((c) => c.keys));
@@ -334,7 +341,6 @@ function SettingsComponent() {
     return [...CATEGORIES, { id: "other", label: "其他设置", desc: "其余未归类配置字段", keys: extraKeys }];
   }, [fullSchema]);
 
-  // Slice schema by search query or active category
   const { slicedSchema, slicedUiSchema, matchedCount } = useMemo(() => {
     if (!fullSchema?.properties) {
       return { slicedSchema: null, slicedUiSchema: {}, matchedCount: 0 };
@@ -385,7 +391,6 @@ function SettingsComponent() {
     };
   }, [fullSchema, fullUiSchema, activeCategory, searchQuery, categories]);
 
-  // Extract only the slice of draftData for the visible sub-form
   const slicedFormData = useMemo(() => {
     if (!draftData || !slicedSchema?.properties) return {};
     const out: Record<string, unknown> = {};
@@ -498,24 +503,94 @@ function SettingsComponent() {
   const deletableProfiles = allProfiles.filter((n) => n !== currentProfile);
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      {/* Multi-Profile Configuration Bar */}
-      <Paper
-        sx={{
-          px: 2.25,
-          py: 1.5,
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1.5,
-        }}
-      >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flexWrap: "wrap" }}>
-          <Typography variant="caption" sx={{ color: "text.disabled", fontWeight: 500 }}>
-            当前配置方案
-          </Typography>
-          <FormControl size="small" sx={{ minWidth: 180 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+      {/* 1. Scheme A Profile & Mode Switcher Card */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.5 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              偏好设置
+            </Typography>
+            {isDirty && (
+              <Chip
+                size="small"
+                label="未保存"
+                sx={{
+                  height: 22,
+                  fontSize: "0.7rem",
+                  fontWeight: 700,
+                  bgcolor: "rgba(217, 119, 6, 0.14)",
+                  color: tokens.warn,
+                }}
+              />
+            )}
+          </Box>
+
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+            <Button
+              variant="outlined"
+              size="small"
+              startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
+              onClick={handleReset}
+              disabled={resetConfig.isPending}
+              sx={{ borderRadius: 999 }}
+            >
+              {resetConfig.isPending ? "重置中..." : "重置"}
+            </Button>
+            <Button
+              variant="contained"
+              size="small"
+              onClick={handleSave}
+              disabled={updateConfig.isPending || !isDirty}
+              sx={{ borderRadius: 999, px: 2 }}
+            >
+              {updateConfig.isPending ? "保存中..." : "保存配置"}
+            </Button>
+          </Box>
+        </Box>
+
+        {/* 2-Column Mode Toggle */}
+        <Box
+          sx={{
+            display: "grid",
+            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+            p: 0.45,
+            borderRadius: "14px",
+            bgcolor: tokens.surfaceSubtle,
+            gap: 0.45,
+          }}
+        >
+          {(
+            [
+              { id: "simple", label: "常用精简设置" },
+              { id: "expert", label: "全部专家参数" },
+            ] as const
+          ).map((m) => {
+            const active = settingsMode === m.id;
+            return (
+              <Button
+                key={m.id}
+                size="small"
+                onClick={() => setSettingsMode(m.id)}
+                sx={{
+                  py: 0.65,
+                  borderRadius: "10px",
+                  fontWeight: active ? 700 : 500,
+                  bgcolor: active ? tokens.surface : "transparent",
+                  color: active ? tokens.accent : "text.secondary",
+                  boxShadow: active ? "0 1px 4px rgba(15,23,42,0.08)" : "none",
+                  "&:hover": { bgcolor: active ? tokens.surface : tokens.hover },
+                }}
+              >
+                {m.label}
+              </Button>
+            );
+          })}
+        </Box>
+
+        {/* Config Profile Switcher Row */}
+        <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.85 }}>
+          <FormControl size="small" sx={{ flex: "1 1 160px" }}>
             <Select
               value={currentProfile}
               onChange={(e) => handleSwitchProfile(e.target.value)}
@@ -525,49 +600,17 @@ function SettingsComponent() {
             >
               {allProfiles.map((name) => (
                 <MenuItem key={name} value={name} className="mono" sx={{ fontSize: "0.8rem" }}>
-                  {name}.json
+                  方案：{name}.json
                 </MenuItem>
               ))}
             </Select>
           </FormControl>
-          <Typography variant="caption" className="mono" sx={{ color: "text.disabled" }}>
-            共 {allProfiles.length} 套方案
-          </Typography>
-        </Box>
-
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          <Box
-            sx={{
-              display: "inline-flex",
-              p: 0.35,
-              borderRadius: 1.5,
-              bgcolor: tokens.surfaceSubtle,
-              border: `1px solid ${tokens.border}`,
-              mr: 1,
-            }}
-          >
-            <Button
-              size="small"
-              variant={settingsMode === "simple" ? "contained" : "text"}
-              onClick={() => setSettingsMode("simple")}
-              sx={{ px: 1.5, py: 0.3, minHeight: 26, fontSize: "0.75rem" }}
-            >
-              常用精简设置
-            </Button>
-            <Button
-              size="small"
-              variant={settingsMode === "expert" ? "contained" : "text"}
-              onClick={() => setSettingsMode("expert")}
-              sx={{ px: 1.5, py: 0.3, minHeight: 26, fontSize: "0.75rem" }}
-            >
-              全部专家设置
-            </Button>
-          </Box>
           <Button
             variant="outlined"
             size="small"
             startIcon={<PlusIcon sx={{ fontSize: 13 }} />}
             onClick={() => setNewProfileOpen(true)}
+            sx={{ borderRadius: 999 }}
           >
             新建方案
           </Button>
@@ -580,6 +623,7 @@ function SettingsComponent() {
                 startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
                 onClick={() => handleDeleteProfile(deletableProfiles[0])}
                 disabled={deleteConfigMut.isPending}
+                sx={{ borderRadius: 999 }}
               >
                 删除 {deletableProfiles[0]}
               </Button>
@@ -588,91 +632,23 @@ function SettingsComponent() {
         </Box>
       </Paper>
 
+      {/* 2. Settings Content */}
       {settingsMode === "simple" ? (
-        <Paper sx={{ overflow: "hidden" }}>
-          <Box
-            sx={{
-              px: 2.5,
-              py: 1.75,
-              borderBottom: `1px solid ${tokens.border}`,
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1.5,
-            }}
-          >
-            <Box>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                  常用精简设置
-                </Typography>
-                {isDirty && (
-                  <Typography
-                    variant="caption"
-                    sx={{
-                      px: 1,
-                      py: 0.15,
-                      borderRadius: 1,
-                      bgcolor: tokens.surfaceSubtle,
-                      color: tokens.warn,
-                      border: `1px solid ${tokens.border}`,
-                    }}
-                  >
-                    未保存更改
-                  </Typography>
-                )}
-              </Box>
-              <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                已为您提炼日常高频核心选项（已自动隐藏旧桌面端废弃参数）；如需调整全部 140+
-                底层参数请切至「全部专家设置」
-              </Typography>
-            </Box>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <Button
-                variant="outlined"
-                size="small"
-                startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
-                onClick={handleReset}
-                disabled={resetConfig.isPending}
-              >
-                {resetConfig.isPending ? "重置中..." : "恢复默认"}
-              </Button>
-              <Button
-                variant="contained"
-                size="small"
-                onClick={handleSave}
-                disabled={updateConfig.isPending || !isDirty}
-              >
-                {updateConfig.isPending ? "保存中..." : "保存配置"}
-              </Button>
-            </Box>
-          </Box>
-          <Box sx={{ p: 2.5 }}>
-            {draftData && (
-              <SimpleSettingsView
-                draftData={draftData}
-                onPatch={(patch) => handleFormChange(patch)}
-                schedulerSlot={<SchedulerCard />}
-              />
-            )}
-          </Box>
-        </Paper>
+        draftData && (
+          <SimpleSettingsView
+            draftData={draftData}
+            onPatch={(patch) => handleFormChange(patch)}
+            schedulerSlot={<SchedulerCard />}
+          />
+        )
       ) : (
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: { xs: "1fr", md: "228px minmax(0, 1fr)" },
-            gap: 2.5,
-            alignItems: "start",
-          }}
-        >
-          {/* Left Sticky Category Anchor Sidebar */}
-          <Box sx={{ position: { md: "sticky" }, top: { md: 72 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+          {/* Wrapping Category Selector Card (Zero PC Sidebar, Zero Horizontal Scrollbar) */}
+          <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
             <TextField
               size="small"
               fullWidth
-              placeholder="搜索设置项..."
+              placeholder="搜索 140+ 底层配置项..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               slotProps={{
@@ -686,115 +662,51 @@ function SettingsComponent() {
               }}
             />
 
-            <Paper sx={{ p: 0.75 }}>
-              <List
-                dense
-                disablePadding
-                sx={{ display: "flex", flexDirection: { xs: "row", md: "column" }, overflowX: "auto", gap: 0.25 }}
-              >
-                {categories.map((cat) => {
-                  const selected = !searchQuery.trim() && activeCategory === cat.id;
-                  return (
-                    <ListItemButton
-                      key={cat.id}
-                      selected={selected}
-                      onClick={() => {
-                        setActiveCategory(cat.id);
-                        setSearchQuery("");
-                      }}
-                      sx={{
-                        py: 0.85,
-                        px: 1.25,
-                        flexShrink: 0,
-                        color: selected ? "text.primary" : "text.secondary",
-                      }}
-                    >
-                      <ListItemText
-                        primary={cat.label}
-                        slotProps={{
-                          primary: {
-                            sx: { fontSize: "0.8125rem", fontWeight: selected ? 600 : 450, whiteSpace: "nowrap" },
-                          },
-                        }}
-                      />
-                    </ListItemButton>
-                  );
-                })}
-              </List>
-            </Paper>
-          </Box>
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.7 }}>
+              {categories.map((cat) => {
+                const selected = !searchQuery.trim() && activeCategory === cat.id;
+                return (
+                  <Chip
+                    key={cat.id}
+                    size="small"
+                    label={cat.label}
+                    onClick={() => {
+                      setActiveCategory(cat.id);
+                      setSearchQuery("");
+                    }}
+                    sx={{
+                      height: 29,
+                      fontSize: "0.75rem",
+                      fontWeight: selected ? 700 : 500,
+                      bgcolor: selected ? tokens.accent : tokens.surfaceSubtle,
+                      color: selected ? "#ffffff" : "text.secondary",
+                      "&:hover": { bgcolor: selected ? tokens.accent : tokens.hover },
+                    }}
+                  />
+                );
+              })}
+            </Box>
+          </Paper>
 
-          {/* Right Settings Surface */}
-          <Paper sx={{ overflow: "hidden" }}>
-            {/* Sticky Header & Save Controls */}
-            <Box
-              sx={{
-                px: 2.5,
-                py: 1.75,
-                borderBottom: `1px solid ${tokens.border}`,
-                display: "flex",
-                flexWrap: "wrap",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 1.5,
-              }}
-            >
-              <Box>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                  <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-                    {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
-                  </Typography>
-                  {isDirty && (
-                    <Typography
-                      variant="caption"
-                      sx={{
-                        px: 1,
-                        py: 0.15,
-                        borderRadius: 1,
-                        bgcolor: tokens.surfaceSubtle,
-                        color: tokens.warn,
-                        border: `1px solid ${tokens.border}`,
-                      }}
-                    >
-                      未保存更改
-                    </Typography>
-                  )}
-                </Box>
-                {!searchQuery.trim() && currentCatMeta?.desc && (
-                  <Typography variant="caption" sx={{ color: "text.disabled" }}>
-                    {currentCatMeta.desc}
-                  </Typography>
-                )}
-              </Box>
-
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <Button
-                  variant="outlined"
-                  size="small"
-                  startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
-                  onClick={handleReset}
-                  disabled={resetConfig.isPending}
-                >
-                  {resetConfig.isPending ? "重置中..." : "恢复默认"}
-                </Button>
-                <Button
-                  variant="contained"
-                  size="small"
-                  onClick={handleSave}
-                  disabled={updateConfig.isPending || !isDirty}
-                >
-                  {updateConfig.isPending ? "保存中..." : "保存配置"}
-                </Button>
-              </Box>
+          {/* Active Category RJSF Form Card */}
+          <Paper sx={{ overflow: "hidden", borderRadius: "20px" }}>
+            <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${tokens.border}` }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
+              </Typography>
+              {!searchQuery.trim() && currentCatMeta?.desc && (
+                <Typography variant="caption" sx={{ color: "text.secondary" }}>
+                  {currentCatMeta.desc}
+                </Typography>
+              )}
             </Box>
 
-            {/* Dedicated Directory Workflow Card + RJSF Form Area */}
             <Box
               sx={{
-                p: 2.5,
-                "& .MuiGrid-root": { gap: 2 },
+                p: 2,
+                "& .MuiGrid-root": { gap: 1.75 },
                 "& .MuiFormControl-root": { mb: 0.5 },
-                "& h5": { fontSize: "0.875rem", fontWeight: 600, mb: 1 },
+                "& h5": { fontSize: "0.875rem", fontWeight: 700, mb: 1 },
               }}
             >
               {!searchQuery.trim() && activeCategory === "paths" && draftData && (
@@ -815,7 +727,7 @@ function SettingsComponent() {
 
               {matchedCount === 0 || !slicedSchema ? (
                 !searchQuery.trim() && activeCategory === "paths" ? null : (
-                  <Box sx={{ py: 8, textAlign: "center" }}>
+                  <Box sx={{ py: 6, textAlign: "center" }}>
                     <Typography variant="body2" color="text.disabled">
                       未找到匹配的设置项，请尝试其他关键词。
                     </Typography>
@@ -839,6 +751,93 @@ function SettingsComponent() {
         </Box>
       )}
 
+      {/* 3. Quick Secondary Entries Bento Card (Tools & About) */}
+      <Paper sx={{ p: 1.25, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 0.5 }}>
+        <Box
+          onClick={() => navigate({ to: "/tool" })}
+          sx={{
+            px: 1.5,
+            py: 1.25,
+            borderRadius: "14px",
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+            "&:hover": { bgcolor: tokens.hover },
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
+            <Box
+              sx={{
+                width: 34,
+                height: 34,
+                borderRadius: "10px",
+                bgcolor: tokens.active,
+                color: tokens.accent,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <WrenchIcon sx={{ fontSize: 17 }} />
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                工具箱
+              </Typography>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
+                单文件补刮、网盘软链接、缺失番号查询、Emby 演员工具
+              </Typography>
+            </Box>
+          </Box>
+          <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
+        </Box>
+
+        <Box
+          onClick={() => navigate({ to: "/about" })}
+          sx={{
+            px: 1.5,
+            py: 1.25,
+            borderRadius: "14px",
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+            "&:hover": { bgcolor: tokens.hover },
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
+            <Box
+              sx={{
+                width: 34,
+                height: 34,
+                borderRadius: "10px",
+                bgcolor: tokens.surfaceSubtle,
+                color: "text.secondary",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              <InfoCircleIcon sx={{ fontSize: 17 }} />
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                关于 MDCx
+              </Typography>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
+                飞牛原生浅色 Bento · 版本 2.2.0 与开源许可
+              </Typography>
+            </Box>
+          </Box>
+          <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
+        </Box>
+      </Paper>
+
       {/* New Profile Dialog */}
       <Dialog open={newProfileOpen} onClose={() => setNewProfileOpen(false)} maxWidth="xs" fullWidth>
         <DialogTitle
@@ -851,7 +850,7 @@ function SettingsComponent() {
             borderBottom: `1px solid ${tokens.border}`,
           }}
         >
-          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+          <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
             新建配置方案
           </Typography>
           <IconButton size="small" onClick={() => setNewProfileOpen(false)}>

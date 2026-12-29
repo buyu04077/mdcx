@@ -33,9 +33,7 @@ import {
   CheckIcon,
   GlobeIcon,
   LinkIcon,
-  RefreshIcon,
   SearchIcon,
-  ShieldIcon,
   TrashIcon,
   ZapIcon,
 } from "@/components/ObsidianIcons";
@@ -50,14 +48,14 @@ interface VpnPanelProps {
 const REGION_ORDER = ["ALL", "JP", "HK", "TW", "SG", "US", "KR", "UK", "DE", "OTHER"] as const;
 const REGION_LABELS: Record<string, string> = {
   ALL: "全部",
-  JP: "🇯🇵 日本",
-  HK: "🇭🇰 香港",
-  TW: "🇹🇼 台湾",
-  SG: "🇸🇬 新加坡",
-  US: "🇺🇸 美国",
-  KR: "🇰🇷 韩国",
-  UK: "🇬🇧 英国",
-  DE: "🇩🇪 德国",
+  JP: "JP 日本",
+  HK: "HK 香港",
+  TW: "TW 台湾",
+  SG: "SG 新加坡",
+  US: "US 美国",
+  KR: "KR 韩国",
+  UK: "UK 英国",
+  DE: "DE 德国",
   OTHER: "其他",
 };
 
@@ -116,7 +114,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
       setSourceInput("");
       showSuccess(
         data.running
-          ? `导入成功（${data.node_count} 个节点），已生效：${data.selected_node}`
+          ? `导入成功（${data.node_count} 节点），已生效：${data.selected_node}`
           : `已解析 ${data.node_count} 个节点`,
       );
     },
@@ -239,7 +237,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
   const handleSingleTest = async (e: React.MouseEvent, nodeName: string) => {
     e.stopPropagation();
     if (!status?.running) {
-      showError("请先开启内置代理开关再测速");
+      showError("请先开启内置代理后再测速");
       return;
     }
     setTestingNode(nodeName);
@@ -267,556 +265,397 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
     return tokens.err;
   };
 
-  const activeNodeObj = nodesWithDelay.find((n) => n.name === status?.selected_node);
   const usedBytes = (status?.userinfo?.upload ?? 0) + (status?.userinfo?.download ?? 0);
   const totalBytes = status?.userinfo?.total ?? 0;
   const usagePct = totalBytes > 0 ? Math.min(100, Math.round((usedBytes / totalBytes) * 100)) : 0;
 
   if (vpnQ.isLoading) {
     return (
-      <Paper sx={{ p: 5, display: "flex", justifyContent: "center" }}>
+      <Paper sx={{ p: 5, display: "flex", justifyContent: "center", borderRadius: "20px" }}>
         <CircularProgress size={24} />
       </Paper>
     );
   }
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      {/* Top Status & Isolation Hero Card */}
-      <Paper sx={{ p: { xs: 2, sm: 2.5 }, display: "flex", flexDirection: "column", gap: 1.75 }}>
-        <Box
-          sx={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 1.5,
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minWidth: 0, flex: "1 1 240px" }}>
-            <Box
-              sx={{
-                width: 40,
-                height: 40,
-                borderRadius: 2,
-                bgcolor: status?.running ? "rgba(16, 185, 129, 0.14)" : tokens.surfaceSubtle,
-                border: `1px solid ${status?.running ? tokens.ok : tokens.border}`,
-                color: status?.running ? tokens.ok : "text.secondary",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              <ShieldIcon sx={{ fontSize: 20 }} />
-            </Box>
-            <Box sx={{ minWidth: 0 }}>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                  内置私有代理
-                </Typography>
-                <Chip
-                  size="small"
-                  label={
-                    status?.running
-                      ? "已生效 · 仅本应用可用"
-                      : status?.proxy_mode === "manual"
-                        ? "当前使用外部手动代理"
-                        : "未开启（直连）"
-                  }
-                  sx={{
-                    height: 20,
-                    fontSize: "0.7rem",
-                    fontWeight: 600,
-                    bgcolor: status?.running ? "rgba(16, 185, 129, 0.14)" : tokens.surfaceSubtle,
-                    color: status?.running ? tokens.ok : "text.secondary",
-                    border: `1px solid ${status?.running ? "rgba(16, 185, 129, 0.35)" : tokens.border}`,
-                  }}
-                />
-              </Box>
-              <Typography variant="caption" sx={{ color: "text.secondary", display: "block", mt: 0.35 }}>
-                {status?.running && status.selected_node
-                  ? `当前节点：${status.selected_node}${activeNodeObj?.delay_ms ? ` · ${activeNodeObj.delay_ms}ms` : ""}`
-                  : "粘贴机场一键导入链接即可直接选节点生效，无需部署第二套 Docker 代理容器"}
-              </Typography>
-            </Box>
-          </Box>
-
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-            <FormControlLabel
-              sx={{ mr: 0.5 }}
-              control={
-                <Switch
-                  checked={Boolean(status?.enabled)}
-                  disabled={toggleMut.isPending || !hasNodes}
-                  onChange={(_, checked) => toggleMut.mutate(checked)}
-                />
-              }
-              label={
-                <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "0.82rem" }}>
-                  {toggleMut.isPending ? "切换中..." : status?.enabled ? "已开启" : "已关闭"}
-                </Typography>
-              }
-            />
-            {onGoConnectivity && (
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<GlobeIcon sx={{ fontSize: 13 }} />}
-                onClick={onGoConnectivity}
-              >
-                检测网站连通性
-              </Button>
-            )}
-          </Box>
-        </Box>
-
-        {/* Privacy & LAN Isolation Badges */}
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={`🔒 仅容器内回环 127.0.0.1:${status?.mixed_port ?? 17890}（不对外开放端口）`}
-            sx={{ height: 22, fontSize: "0.68rem", color: "text.secondary", borderColor: tokens.border }}
-          />
-          <Chip
-            size="small"
-            variant="outlined"
-            label="🌐 外网全局走所选节点 · 局域网 Emby / WebDAV 自动直连"
-            sx={{ height: 22, fontSize: "0.68rem", color: "text.secondary", borderColor: tokens.border }}
-          />
-        </Box>
-
-        {status && !status.core_installed && (
-          <Alert severity="warning" sx={{ py: 0.5 }}>
-            <Typography variant="caption">
-              当前为本地开发环境，未检测到 <code>mihomo</code> 内核文件（Docker / 飞牛 fnOS
-              正式镜像已内置，部署后即开即用；本机开发也可将 <code>mihomo.exe</code> 放到工程 <code>bin/</code>{" "}
-              目录）。你仍可先测试导入与节点解析。
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+      {/* Scheme A: Clean White Hero VPN Card */}
+      <Paper sx={{ p: 2.25, borderRadius: "22px", display: "flex", flexDirection: "column", gap: 1.5 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
+          <Box sx={{ minWidth: 0 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 800, fontSize: "1rem" }}>
+              内置私有 VPN
             </Typography>
-          </Alert>
-        )}
+            <Typography variant="caption" sx={{ color: tokens.ok, fontWeight: 600, display: "block", mt: 0.25 }}>
+              仅本应用内部转发 · 局域网 Emby / WebDAV 自动直连
+            </Typography>
+          </Box>
 
-        {status?.last_error && (
-          <Alert severity="error" sx={{ py: 0.5 }}>
-            <Typography variant="caption">{status.last_error}</Typography>
-          </Alert>
-        )}
-      </Paper>
-
-      {/* Subscription Summary Strip (when already imported) */}
-      {hasNodes && status && (
-        <Paper sx={{ p: { xs: 1.75, sm: 2 }, display: "flex", flexDirection: "column", gap: 1.25 }}>
-          <Box
+          <Button
+            size="small"
+            variant="contained"
+            disabled={toggleMut.isPending || !hasNodes}
+            onClick={() => toggleMut.mutate(!status?.enabled)}
             sx={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1.25,
+              borderRadius: 999,
+              px: 2,
+              py: 0.65,
+              flexShrink: 0,
+              fontWeight: 700,
+              bgcolor: status?.enabled ? tokens.ok : tokens.surfaceSubtle,
+              color: status?.enabled ? "#ffffff" : "text.secondary",
+              "&:hover": {
+                bgcolor: status?.enabled ? tokens.ok : tokens.borderStrong,
+                opacity: 0.92,
+              },
             }}
           >
-            <Box sx={{ minWidth: 0 }}>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-                  {status.subscription_name || "已导入订阅"}
-                </Typography>
-                <Chip
-                  size="small"
-                  className="mono"
-                  label={`${status.node_count} 节点`}
-                  variant="outlined"
-                  sx={{ height: 20, fontSize: "0.68rem" }}
-                />
-                {status.updated_at && (
-                  <Typography variant="caption" color="text.disabled" className="mono">
-                    更新于 {status.updated_at.replace("T", " ")}
-                  </Typography>
-                )}
-              </Box>
-            </Box>
+            {toggleMut.isPending ? "切换中..." : status?.enabled ? "已开启" : "已关闭"}
+          </Button>
+        </Box>
 
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}>
+        {/* Subscription Bar when already imported */}
+        {hasNodes && status && (
+          <>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+              <Box
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  px: 1.5,
+                  py: 0.95,
+                  borderRadius: "12px",
+                  bgcolor: tokens.surfaceSubtle,
+                  border: `1px solid ${tokens.border}`,
+                }}
+              >
+                <Typography variant="caption" className="mono" noWrap sx={{ display: "block", color: "text.secondary" }}>
+                  {status.subscription_url || `${status.subscription_name} (${status.node_count} 节点)`}
+                </Typography>
+              </Box>
               {status.subscription_url && (
                 <Button
                   size="small"
-                  variant="outlined"
-                  startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
+                  variant="contained"
                   disabled={refreshMut.isPending}
                   onClick={() => refreshMut.mutate()}
+                  sx={{ px: 1.75, py: 0.85, borderRadius: "12px", flexShrink: 0 }}
                 >
-                  {refreshMut.isPending ? "更新中..." : "更新订阅"}
+                  {refreshMut.isPending ? "..." : "更新"}
                 </Button>
               )}
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<LinkIcon sx={{ fontSize: 13 }} />}
-                onClick={() => {
-                  setSourceInput(status.subscription_url || "");
-                  setShowImportBox((v) => !v);
-                }}
-              >
-                {showImportBox ? "收起链接" : "更换订阅"}
-              </Button>
-              <Tooltip title="清除订阅并关闭内置代理">
+              <Tooltip title="更换订阅链接">
+                <IconButton
+                  size="small"
+                  onClick={() => {
+                    setSourceInput(status.subscription_url || "");
+                    setShowImportBox((v) => !v);
+                  }}
+                  sx={{ bgcolor: tokens.surfaceSubtle }}
+                >
+                  <LinkIcon sx={{ fontSize: 16 }} />
+                </IconButton>
+              </Tooltip>
+              <Tooltip title="清空订阅">
                 <IconButton
                   size="small"
                   color="error"
                   disabled={clearMut.isPending}
                   onClick={() => clearMut.mutate()}
+                  sx={{ bgcolor: tokens.surfaceSubtle }}
                 >
                   <TrashIcon sx={{ fontSize: 15 }} />
                 </IconButton>
               </Tooltip>
             </Box>
-          </Box>
 
-          {/* Traffic Bar if airport returned Subscription-Userinfo */}
-          {status.userinfo && totalBytes > 0 && (
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
-              <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
-                <Typography variant="caption" className="mono" color="text.secondary">
-                  流量已用 {formatBytes(usedBytes)} / {formatBytes(totalBytes)} ({usagePct}%)
-                </Typography>
-                <Typography variant="caption" className="mono" color="text.secondary">
-                  到期：{formatExpire(status.userinfo.expire)}
-                </Typography>
-              </Box>
-              <LinearProgress
-                variant="determinate"
-                value={usagePct}
-                sx={{
-                  height: 5,
-                  borderRadius: 99,
-                  bgcolor: tokens.surfaceSubtle,
-                }}
-              />
-            </Box>
-          )}
-        </Paper>
-      )}
-
-      {/* One-Click Subscription Import Card */}
-      <Collapse in={importVisible} unmountOnExit={false}>
-        <Paper sx={{ p: { xs: 2, sm: 2.5 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
-          <Box>
-            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-              一键导入 VPN 订阅链接
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              直接粘贴机场提供的 Clash / Mihomo / V2Ray 通用一键导入链接（也支持直接粘贴单条 vless / vmess / trojan
-              / hysteria2 分享链接）
-            </Typography>
-          </Box>
-
-          <TextField
-            fullWidth
-            size="small"
-            multiline
-            minRows={2}
-            maxRows={4}
-            placeholder="https://example.com/api/v1/client/subscribe?token=xxxxxx"
-            value={sourceInput}
-            onChange={(e) => setSourceInput(e.target.value)}
-            slotProps={{
-              input: {
-                className: "mono",
-                sx: { fontSize: { xs: "16px", sm: "0.82rem" } },
-              },
-            }}
-          />
-
-          <Box
-            sx={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 1.25,
-            }}
-          >
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={autoSelectFastest}
-                  onChange={(_, checked) => setAutoSelectFastest(checked)}
+            {status.userinfo && totalBytes > 0 && (
+              <Box sx={{ display: "flex", flexDirection: "column", gap: 0.6 }}>
+                <Box sx={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+                  <Typography variant="caption" className="mono" color="text.secondary">
+                    已用 {formatBytes(usedBytes)} / {formatBytes(totalBytes)} ({usagePct}%)
+                  </Typography>
+                  <Typography variant="caption" className="mono" color="text.secondary">
+                    {formatExpire(status.userinfo.expire)} 到期
+                  </Typography>
+                </Box>
+                <LinearProgress
+                  variant="determinate"
+                  value={usagePct}
+                  sx={{
+                    height: 6,
+                    borderRadius: 99,
+                    bgcolor: tokens.surfaceSubtle,
+                  }}
                 />
-              }
-              label={<Typography variant="caption">导入后自动测速并选中最快节点</Typography>}
-            />
+              </Box>
+            )}
+          </>
+        )}
 
-            <Box sx={{ display: "flex", gap: 1, width: { xs: "100%", sm: "auto" } }}>
-              {hasNodes && (
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={() => setShowImportBox(false)}
-                  sx={{ flex: { xs: 1, sm: "none" } }}
-                >
-                  取消
-                </Button>
-              )}
-              <Button
-                variant="contained"
-                size="small"
-                startIcon={
-                  importMut.isPending ? <CircularProgress size={14} color="inherit" /> : <LinkIcon sx={{ fontSize: 14 }} />
-                }
-                disabled={importMut.isPending || !sourceInput.trim()}
-                onClick={handleImport}
-                sx={{ flex: { xs: 1, sm: "none" }, px: 2.25, minHeight: 38 }}
-              >
-                {importMut.isPending ? "正在导入..." : "一键导入并启用"}
-              </Button>
-            </Box>
-          </Box>
-        </Paper>
-      </Collapse>
-
-      {/* Node Selection & Speed Test Panel */}
-      {hasNodes && (
-        <Paper sx={{ p: { xs: 1.75, sm: 2.25 }, display: "flex", flexDirection: "column", gap: 1.75 }}>
-          {/* Action Toolbar */}
+        {/* Inline Collapsible Import Form */}
+        <Collapse in={importVisible} unmountOnExit={false}>
           <Box
             sx={{
+              pt: hasNodes ? 1.25 : 0,
+              mt: hasNodes ? 0.5 : 0,
+              borderTop: hasNodes ? `1px solid ${tokens.border}` : "none",
               display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "space-between",
+              flexDirection: "column",
               gap: 1.25,
             }}
           >
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.85 }}>
-              <Button
-                size="small"
-                variant="contained"
-                startIcon={
-                  testAllMut.isPending ? <CircularProgress size={13} color="inherit" /> : <ZapIcon sx={{ fontSize: 13 }} />
-                }
-                disabled={!status?.running || testAllMut.isPending}
-                onClick={() => testAllMut.mutate()}
-              >
-                {testAllMut.isPending ? "测速中..." : "全部测速"}
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
-                disabled={!status?.running || fastestMut.isPending}
-                onClick={() => fastestMut.mutate(undefined)}
-              >
-                自动选最快
-              </Button>
-              {(regionCounts.JP ?? 0) > 0 && (
-                <Button
-                  size="small"
-                  variant="outlined"
-                  disabled={!status?.running || fastestMut.isPending}
-                  onClick={() => fastestMut.mutate("JP")}
-                >
-                  最快日本（DMM）
-                </Button>
-              )}
-              <Button
-                size="small"
-                variant="outlined"
-                disabled={!status?.running || fastestMut.isPending}
-                onClick={() => fastestMut.mutate("NON_JP")}
-              >
-                最快非日本（JavDB）
-              </Button>
-            </Box>
-
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1, width: { xs: "100%", md: "auto" } }}>
-              <TextField
-                size="small"
-                placeholder="搜索节点名或协议..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                sx={{ flex: { xs: 1, md: "none" }, width: { md: 210 } }}
-                slotProps={{
-                  input: {
-                    sx: { fontSize: { xs: "16px", sm: "0.82rem" } },
-                    startAdornment: (
-                      <InputAdornment position="start">
-                        <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
-                      </InputAdornment>
-                    ),
-                  },
-                }}
-              />
+            <TextField
+              fullWidth
+              size="small"
+              multiline
+              minRows={2}
+              maxRows={4}
+              placeholder="粘贴机场一键导入链接（支持 Clash / Mihomo / V2Ray Base64 或单条节点链接）"
+              value={sourceInput}
+              onChange={(e) => setSourceInput(e.target.value)}
+              slotProps={{ input: { className: "mono" } }}
+            />
+            <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
               <FormControlLabel
-                sx={{ mr: 0, flexShrink: 0 }}
                 control={
                   <Switch
                     size="small"
-                    checked={hideInfoNodes}
-                    onChange={(_, v) => setHideInfoNodes(v)}
+                    checked={autoSelectFastest}
+                    onChange={(_, checked) => setAutoSelectFastest(checked)}
                   />
                 }
-                label={<Typography variant="caption">隐藏提示行</Typography>}
+                label={<Typography variant="caption">导入后自动选最快节点</Typography>}
               />
+              <Box sx={{ display: "flex", gap: 1, width: { xs: "100%", sm: "auto" } }}>
+                {hasNodes && (
+                  <Button size="small" variant="outlined" onClick={() => setShowImportBox(false)} sx={{ flex: 1 }}>
+                    取消
+                  </Button>
+                )}
+                <Button
+                  variant="contained"
+                  size="small"
+                  startIcon={
+                    importMut.isPending ? (
+                      <CircularProgress size={14} color="inherit" />
+                    ) : (
+                      <LinkIcon sx={{ fontSize: 14 }} />
+                    )
+                  }
+                  disabled={importMut.isPending || !sourceInput.trim()}
+                  onClick={handleImport}
+                  sx={{ flex: 1, px: 2.25, py: 0.9, borderRadius: "12px" }}
+                >
+                  {importMut.isPending ? "导入中..." : "一键导入并启用"}
+                </Button>
+              </Box>
             </Box>
           </Box>
+        </Collapse>
 
-          {/* Region Filter Pills (Horizontal scroll on mobile) */}
-          <Box
-            sx={{
-              display: "flex",
-              gap: 0.75,
-              overflowX: "auto",
-              pb: 0.5,
-              "&::-webkit-scrollbar": { height: 4 },
-            }}
-          >
+        {status && !status.core_installed && (
+          <Alert severity="info" sx={{ py: 0.35, borderRadius: "12px" }}>
+            <Typography variant="caption">
+              本地开发未检测到 <code>mihomo</code> 内核（飞牛 `.fpk` / Docker 正式镜像已内置，上机后即开即用）。
+            </Typography>
+          </Alert>
+        )}
+
+        {status?.last_error && (
+          <Alert severity="error" sx={{ py: 0.35, borderRadius: "12px" }}>
+            <Typography variant="caption">{status.last_error}</Typography>
+          </Alert>
+        )}
+      </Paper>
+
+      {/* Scheme A: Clean Wrapping Filter Pills + Quick Speed Test (ZERO HORIZONTAL SCROLLBAR!) */}
+      {hasNodes && (
+        <>
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.85, alignItems: "center" }}>
             {REGION_ORDER.filter((code) => code === "ALL" || (regionCounts[code] ?? 0) > 0).map((code) => {
               const active = regionFilter === code;
               return (
                 <Chip
                   key={code}
-                  size="small"
                   label={`${REGION_LABELS[code]} (${regionCounts[code] ?? 0})`}
-                  variant={active ? "filled" : "outlined"}
-                  color={active ? "primary" : "default"}
                   onClick={() => setRegionFilter(code)}
-                  sx={{ flexShrink: 0, height: 28, fontSize: "0.75rem", fontWeight: active ? 600 : 450 }}
+                  sx={{
+                    height: 30,
+                    px: 0.5,
+                    fontSize: "0.75rem",
+                    fontWeight: active ? 700 : 500,
+                    bgcolor: active ? tokens.accent : tokens.surface,
+                    color: active ? "#ffffff" : "text.secondary",
+                    border: `1px solid ${active ? tokens.accent : tokens.border}`,
+                    boxShadow: active ? "0 4px 12px rgba(37, 99, 235, 0.22)" : "none",
+                    "&:hover": {
+                      bgcolor: active ? tokens.accent : tokens.hover,
+                    },
+                  }}
                 />
               );
             })}
           </Box>
 
-          {/* Responsive Node Cards Grid (1 col mobile, 2 cols tablet, 3 cols desktop) */}
-          {filteredNodes.length === 0 ? (
-            <Box sx={{ py: 5, textAlign: "center" }}>
-              <Typography variant="caption" color="text.disabled">
-                当前筛选条件下没有匹配的节点
-              </Typography>
-            </Box>
-          ) : (
-            <Box
-              sx={{
-                display: "grid",
-                gridTemplateColumns: {
-                  xs: "1fr",
-                  sm: "repeat(2, minmax(0, 1fr))",
-                  lg: "repeat(3, minmax(0, 1fr))",
-                },
-                gap: 1.25,
-              }}
+          {/* Compact Action Strip + Search */}
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.85, alignItems: "center" }}>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={
+                testAllMut.isPending ? <CircularProgress size={13} color="inherit" /> : <ZapIcon sx={{ fontSize: 13 }} />
+              }
+              disabled={!status?.running || testAllMut.isPending}
+              onClick={() => testAllMut.mutate()}
+              sx={{ borderRadius: 999, px: 1.75 }}
             >
+              {testAllMut.isPending ? "测速中..." : "全部测速"}
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={!status?.running || fastestMut.isPending}
+              onClick={() => fastestMut.mutate(undefined)}
+              sx={{ borderRadius: 999, bgcolor: tokens.surface }}
+            >
+              自动最快
+            </Button>
+            {(regionCounts.JP ?? 0) > 0 && (
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={!status?.running || fastestMut.isPending}
+                onClick={() => fastestMut.mutate("JP")}
+                sx={{ borderRadius: 999, bgcolor: tokens.surface }}
+              >
+                最快日本
+              </Button>
+            )}
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={!status?.running || fastestMut.isPending}
+              onClick={() => fastestMut.mutate("NON_JP")}
+              sx={{ borderRadius: 999, bgcolor: tokens.surface }}
+            >
+              最快非日本
+            </Button>
+            {onGoConnectivity && (
+              <Button
+                size="small"
+                variant="text"
+                startIcon={<GlobeIcon sx={{ fontSize: 13 }} />}
+                onClick={onGoConnectivity}
+                sx={{ ml: "auto", color: tokens.accent }}
+              >
+                测 66 站 ›
+              </Button>
+            )}
+          </Box>
+
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="搜索节点名称或协议..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              slotProps={{
+                input: {
+                  sx: { bgcolor: tokens.surface },
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <SearchIcon sx={{ fontSize: 15, color: "text.disabled" }} />
+                    </InputAdornment>
+                  ),
+                },
+              }}
+            />
+            <FormControlLabel
+              sx={{ mr: 0, flexShrink: 0 }}
+              control={<Switch size="small" checked={hideInfoNodes} onChange={(_, v) => setHideInfoNodes(v)} />}
+              label={<Typography variant="caption">过滤提示</Typography>}
+            />
+          </Box>
+
+          {/* Scheme A: Crisp White Rounded Node Cards */}
+          {filteredNodes.length === 0 ? (
+            <Paper sx={{ p: 4, textAlign: "center", borderRadius: "20px" }}>
+              <Typography variant="caption" color="text.disabled">
+                没有匹配的节点
+              </Typography>
+            </Paper>
+          ) : (
+            <Box sx={{ display: "flex", flexDirection: "column", gap: 1.15 }}>
               {filteredNodes.map((node) => {
                 const isSelected = node.selected || node.name === status?.selected_node;
                 const isBusy = testingNode === node.name;
                 return (
-                  <Box
+                  <Paper
                     key={node.name}
                     onClick={() => {
                       if (!selectMut.isPending) selectMut.mutate(node.name);
                     }}
                     sx={{
-                      p: 1.5,
-                      borderRadius: 2,
+                      p: 1.65,
+                      borderRadius: "18px",
                       cursor: "pointer",
-                      border: `1.5px solid ${isSelected ? tokens.ok : tokens.border}`,
-                      bgcolor: isSelected
-                        ? resolvedMode === "dark"
-                          ? "rgba(16, 185, 129, 0.08)"
-                          : "rgba(5, 150, 105, 0.05)"
-                        : tokens.surfaceSubtle,
+                      border: isSelected ? `2px solid ${tokens.accent}` : `1px solid ${tokens.border}`,
+                      bgcolor: isSelected ? tokens.active : tokens.surface,
                       display: "flex",
-                      flexDirection: "column",
-                      gap: 1,
-                      minHeight: 74,
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 1.5,
                       transition: "border-color 0.15s ease, background-color 0.15s ease",
-                      "&:hover": {
-                        borderColor: isSelected ? tokens.ok : tokens.borderStrong,
-                      },
                     }}
                   >
-                    <Box sx={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 1 }}>
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
-                        {isSelected ? (
-                          <CheckIcon sx={{ fontSize: 15, color: tokens.ok, flexShrink: 0 }} />
-                        ) : (
-                          <Box
-                            component="span"
-                            sx={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: "50%",
-                              bgcolor: tokens.borderStrong,
-                              flexShrink: 0,
-                              ml: 0.4,
-                            }}
-                          />
-                        )}
-                        <Typography
-                          variant="body2"
-                          sx={{
-                            fontWeight: isSelected ? 700 : 500,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                          title={node.name}
-                        >
+                    <Box sx={{ minWidth: 0, flex: 1 }}>
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                        {isSelected && <CheckIcon sx={{ fontSize: 15, color: tokens.accent, flexShrink: 0 }} />}
+                        <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.86rem" }}>
                           {node.name}
                         </Typography>
                       </Box>
-
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
-                        <Typography
-                          variant="caption"
-                          className="mono tabular-nums"
-                          sx={{ fontWeight: 600, color: getDelayColor(node.delay_ms) }}
-                        >
-                          {isBusy
-                            ? "..."
-                            : node.delay_ms != null
-                              ? node.delay_ms > 0
-                                ? `${node.delay_ms}ms`
-                                : "超时"
-                              : "—"}
-                        </Typography>
-                        <Tooltip title="测速此节点">
-                          <IconButton
-                            size="small"
-                            disabled={!status?.running || isBusy}
-                            onClick={(e) => handleSingleTest(e, node.name)}
-                            sx={{ p: 0.35 }}
-                          >
-                            {isBusy ? <CircularProgress size={12} /> : <ZapIcon sx={{ fontSize: 13 }} />}
-                          </IconButton>
-                        </Tooltip>
-                      </Box>
+                      <Typography variant="caption" color="text.disabled" sx={{ display: "block", mt: 0.3 }}>
+                        <Box component="span" className="mono" sx={{ fontWeight: 600 }}>
+                          {node.protocol.toUpperCase()}
+                        </Box>
+                        {" · "}
+                        {node.region_label}
+                        {isSelected ? " · 当前使用" : ""}
+                      </Typography>
                     </Box>
 
-                    <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.6 }}>
-                        <Chip
-                          size="small"
-                          label={node.protocol.toUpperCase()}
-                          className="mono"
-                          variant="outlined"
-                          sx={{ height: 18, fontSize: "0.64rem" }}
-                        />
-                        <Typography variant="caption" color="text.disabled">
-                          {node.region_label}
-                        </Typography>
-                      </Box>
-                      {isSelected && (
-                        <Typography variant="caption" sx={{ color: tokens.ok, fontWeight: 600, fontSize: "0.7rem" }}>
-                          当前使用
-                        </Typography>
-                      )}
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>
+                      <Typography
+                        variant="caption"
+                        className="mono tabular-nums"
+                        sx={{ fontWeight: 800, fontSize: "0.78rem", color: getDelayColor(node.delay_ms) }}
+                      >
+                        {isBusy
+                          ? "..."
+                          : node.delay_ms != null
+                            ? node.delay_ms > 0
+                              ? `${node.delay_ms}ms`
+                              : "超时"
+                            : "—"}
+                      </Typography>
+                      <IconButton
+                        size="small"
+                        disabled={!status?.running || isBusy}
+                        onClick={(e) => handleSingleTest(e, node.name)}
+                        sx={{ p: 0.4 }}
+                      >
+                        {isBusy ? <CircularProgress size={12} /> : <ZapIcon sx={{ fontSize: 14 }} />}
+                      </IconButton>
                     </Box>
-                  </Box>
+                  </Paper>
                 );
               })}
             </Box>
           )}
-        </Paper>
+        </>
       )}
     </Box>
   );

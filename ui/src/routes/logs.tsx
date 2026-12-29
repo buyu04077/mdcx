@@ -193,7 +193,7 @@ function LogsComponent() {
 
   const getLevelRowBg = (level: LogLevel) => {
     if (level === "error") {
-      return resolvedMode === "dark" ? "rgba(244, 63, 94, 0.06)" : "rgba(225, 29, 72, 0.045)";
+      return resolvedMode === "dark" ? "rgba(244, 63, 94, 0.08)" : "rgba(225, 29, 72, 0.05)";
     }
     return "transparent";
   };
@@ -239,198 +239,194 @@ function LogsComponent() {
   return (
     <Paper
       sx={{
-        height: {
-          xs: "calc(100dvh - 146px - env(safe-area-inset-bottom))",
-          md: "calc(100vh - 96px)",
-        },
-        minHeight: { xs: 360, md: 460 },
+        height: "calc(100dvh - 104px - env(safe-area-inset-top) - env(safe-area-inset-bottom))",
+        minHeight: 420,
+        borderRadius: "20px",
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
       }}
     >
-      {/* Terminal Header */}
+      {/* Scheme A Terminal Header — Wrapping Filter Chips, Zero Horizontal Scrollbars */}
       <Box
         sx={{
-          px: { xs: 1.5, md: 2.25 },
-          py: 1.25,
+          p: 2,
           borderBottom: `1px solid ${tokens.border}`,
           display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1,
+          flexDirection: "column",
+          gap: 1.25,
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
-          <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-            实时日志
-          </Typography>
-          <Typography
-            variant="caption"
-            className="mono tabular-nums"
-            sx={{
-              px: 0.9,
-              py: 0.15,
-              borderRadius: 1,
-              bgcolor: tokens.surfaceSubtle,
-              border: `1px solid ${tokens.border}`,
-              color: "text.secondary",
-            }}
-          >
-            {filteredLogs.length} / {parsedLogs.length}
-          </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              实时日志
+            </Typography>
+            <Typography
+              variant="caption"
+              className="mono tabular-nums"
+              sx={{
+                px: 1,
+                py: 0.2,
+                borderRadius: 999,
+                bgcolor: tokens.surfaceSubtle,
+                color: "text.secondary",
+                fontWeight: 600,
+              }}
+            >
+              {filteredLogs.length} / {parsedLogs.length}
+            </Typography>
+          </Box>
 
-          <Box
-            sx={{
-              display: "flex",
-              overflowX: "auto",
-              maxWidth: "100%",
-              p: 0.3,
-              borderRadius: 1.5,
-              bgcolor: tokens.surfaceSubtle,
-              border: `1px solid ${tokens.border}`,
-              gap: 0.25,
-            }}
-          >
-            {(
-              [
-                { id: "all", label: "全部", count: counts.all, dot: "" },
-                { id: "success", label: "成功", count: counts.success, dot: tokens.ok },
-                { id: "error", label: "错误", count: counts.error, dot: tokens.err },
-                { id: "warn", label: "跳过/提示", count: counts.warn, dot: tokens.warn },
-                { id: "emby", label: "Emby", count: counts.emby, dot: "" },
-                { id: "network", label: "网络", count: counts.network, dot: "" },
-              ] as const
-            ).map((tab) => {
-              const active = filter === tab.id;
-              return (
-                <Button
-                  key={tab.id}
-                  size="small"
-                  onClick={() => setFilter(tab.id)}
-                  sx={{
-                    px: 0.95,
-                    py: 0.2,
-                    minWidth: "auto",
-                    borderRadius: 1,
-                    fontSize: "0.72rem",
-                    bgcolor: active ? tokens.active : "transparent",
-                    color: active ? "text.primary" : "text.disabled",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 0.5,
-                  }}
-                >
-                  {tab.dot && (
-                    <Box
-                      component="span"
-                      sx={{ width: 6, height: 6, borderRadius: "50%", bgcolor: tab.dot, flexShrink: 0 }}
-                    />
-                  )}
-                  <span>{tab.label}</span>
-                  {tab.count > 0 && (
-                    <Box component="span" className="mono tabular-nums" sx={{ opacity: 0.7, fontSize: "0.68rem" }}>
-                      {tab.count}
-                    </Box>
-                  )}
-                </Button>
-              );
-            })}
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
+            <WebSocketStatus compact />
+            <Tooltip title={autoScroll ? "已开启自动滚动到底部" : "已暂停自动滚动"}>
+              <IconButton
+                size="small"
+                onClick={() => setAutoScroll((v) => !v)}
+                sx={{
+                  bgcolor: autoScroll ? tokens.active : tokens.surfaceSubtle,
+                  color: autoScroll ? tokens.accent : "text.disabled",
+                }}
+              >
+                <ArrowDownIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="复制当前筛选日志">
+              <IconButton
+                size="small"
+                onClick={handleCopyAll}
+                disabled={filteredLogs.length === 0}
+                sx={{ bgcolor: tokens.surfaceSubtle }}
+              >
+                <CopyIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="清空日志">
+              <IconButton
+                size="small"
+                onClick={() => {
+                  clearLogs();
+                  setExpandedIds(new Set());
+                }}
+                disabled={logs.length === 0}
+                sx={{ bgcolor: tokens.surfaceSubtle }}
+              >
+                <TrashIcon sx={{ fontSize: 15 }} />
+              </IconButton>
+            </Tooltip>
           </Box>
         </Box>
 
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", width: { xs: "100%", md: "auto" } }}>
+        {/* Wrapping Filter Chips */}
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.65 }}>
+          {(
+            [
+              { id: "all", label: "全部", count: counts.all, dot: "" },
+              { id: "success", label: "成功", count: counts.success, dot: tokens.ok },
+              { id: "error", label: "错误", count: counts.error, dot: tokens.err },
+              { id: "warn", label: "提示", count: counts.warn, dot: tokens.warn },
+              { id: "emby", label: "Emby", count: counts.emby, dot: "" },
+              { id: "network", label: "网络", count: counts.network, dot: "" },
+            ] as const
+          ).map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <Chip
+                key={tab.id}
+                size="small"
+                onClick={() => setFilter(tab.id)}
+                label={
+                  <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.55 }}>
+                    {tab.dot && (
+                      <Box
+                        component="span"
+                        sx={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          bgcolor: active ? "#ffffff" : tab.dot,
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    <span>{tab.label}</span>
+                    {tab.count > 0 && (
+                      <Box component="span" className="mono tabular-nums" sx={{ opacity: 0.8, fontSize: "0.7rem" }}>
+                        {tab.count}
+                      </Box>
+                    )}
+                  </Box>
+                }
+                sx={{
+                  height: 28,
+                  fontSize: "0.74rem",
+                  fontWeight: active ? 700 : 500,
+                  bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
+                  color: active ? "#ffffff" : "text.secondary",
+                  "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
+                }}
+              />
+            );
+          })}
+        </Box>
+
+        {/* Search + Quick Toggle Pills */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
           <TextField
             size="small"
             placeholder="搜索番号 / 演员 / 错误..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            sx={{ flex: { xs: "1 1 140px", md: "none" }, width: { md: 175 } }}
+            sx={{ flex: "1 1 160px" }}
             slotProps={{
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon sx={{ fontSize: 13, color: "text.disabled" }} />
+                    <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
                   </InputAdornment>
                 ),
               },
             }}
           />
-
           <Button
             size="small"
             variant={hideSkip ? "contained" : "outlined"}
             onClick={() => setHideSkip((v) => !v)}
-            sx={{ px: 1, py: 0.25, minHeight: 28, fontSize: "0.72rem" }}
+            sx={{ borderRadius: 999, fontSize: "0.72rem", px: 1.25 }}
           >
-            {hideSkip ? "已隐藏跳过" : "隐藏跳过"}
+            {hideSkip ? "已隐提示" : "隐藏提示"}
           </Button>
-
           <Button
             size="small"
-            variant="outlined"
+            variant={expandAll ? "contained" : "outlined"}
             onClick={() => {
               setExpandAll((v) => !v);
               setExpandedIds(new Set());
             }}
-            sx={{ px: 1, py: 0.25, minHeight: 28, fontSize: "0.72rem" }}
+            sx={{ borderRadius: 999, fontSize: "0.72rem", px: 1.25 }}
           >
-            {expandAll ? "紧凑单行" : "展开全部"}
+            {expandAll ? "单行折叠" : "展开全部"}
           </Button>
-
-          <WebSocketStatus compact />
-
-          <Tooltip title={autoScroll ? "已开启自动滚动到底部" : "已暂停自动滚动"}>
-            <IconButton
-              size="small"
-              onClick={() => setAutoScroll((v) => !v)}
-              sx={{
-                bgcolor: autoScroll ? tokens.active : "transparent",
-                color: autoScroll ? "text.primary" : "text.disabled",
-              }}
-            >
-              <ArrowDownIcon sx={{ fontSize: 15 }} />
-            </IconButton>
-          </Tooltip>
-
-          <Tooltip title="复制当前筛选日志">
-            <IconButton size="small" onClick={handleCopyAll} disabled={filteredLogs.length === 0}>
-              <CopyIcon sx={{ fontSize: 15 }} />
-            </IconButton>
-          </Tooltip>
-
-          <Tooltip title="清空日志">
-            <IconButton
-              size="small"
-              onClick={() => {
-                clearLogs();
-                setExpandedIds(new Set());
-              }}
-              disabled={logs.length === 0}
-            >
-              <TrashIcon sx={{ fontSize: 15 }} />
-            </IconButton>
-          </Tooltip>
         </Box>
       </Box>
 
-      {/* Compact Live Status Bar (replaces noisy FILE_PATH / LABEL_RESULT log spam) */}
+      {/* Compact Live Status Strip */}
       {showLiveBar && (
         <Box
           sx={{
-            px: 2.25,
-            py: 0.85,
+            px: 2,
+            py: 0.9,
             borderBottom: `1px solid ${tokens.border}`,
             bgcolor: tokens.surfaceSubtle,
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 2,
+            gap: 1.5,
             flexWrap: "wrap",
           }}
         >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexShrink: 0 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
             <Box
               component="span"
               className={isRunning ? "obsidian-pulse" : undefined}
@@ -442,7 +438,7 @@ function LogsComponent() {
                 flexShrink: 0,
               }}
             />
-            <Typography variant="caption" sx={{ fontWeight: 600, color: "text.primary" }}>
+            <Typography variant="caption" sx={{ fontWeight: 700, color: "text.primary" }}>
               {statusText || (isRunning ? "任务运行中" : "就绪")}
             </Typography>
             {liveResultText && (
@@ -451,20 +447,14 @@ function LogsComponent() {
               </Typography>
             )}
             {isRunning && progress > 0 && (
-              <Typography variant="caption" className="mono tabular-nums" sx={{ color: tokens.ok, fontWeight: 600 }}>
+              <Typography variant="caption" className="mono tabular-nums" sx={{ color: tokens.ok, fontWeight: 700 }}>
                 {progress}%
               </Typography>
             )}
           </Box>
           {singleLineFile && (
             <Tooltip title={liveFilePath}>
-              <Typography
-                variant="caption"
-                className="mono"
-                color="text.disabled"
-                noWrap
-                sx={{ maxWidth: { xs: "100%", md: "55%" }, fontSize: "0.72rem" }}
-              >
+              <Typography variant="caption" className="mono" color="text.disabled" noWrap sx={{ maxWidth: "100%" }}>
                 {singleLineFile}
               </Typography>
             </Tooltip>
@@ -485,7 +475,7 @@ function LogsComponent() {
           lineHeight: 1.5,
           display: "flex",
           flexDirection: "column",
-          gap: 0.4,
+          gap: 0.5,
         }}
       >
         {filteredLogs.length === 0 ? (
@@ -517,20 +507,19 @@ function LogsComponent() {
                 onClick={hasDetails ? () => toggleExpand(row.id) : undefined}
                 sx={{
                   px: 1.25,
-                  py: 0.65,
-                  borderRadius: 1,
+                  py: 0.7,
+                  borderRadius: "10px",
                   bgcolor: getLevelRowBg(row.level),
                   borderLeft: `3px solid ${row.level === "info" ? "transparent" : levelColor}`,
                   cursor: hasDetails ? "pointer" : "default",
                   "&:hover": { bgcolor: tokens.hover },
                 }}
               >
-                {/* Compact Primary Line */}
-                <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.15 }}>
+                <Box sx={{ display: "flex", alignItems: "flex-start", gap: 0.9 }}>
                   <Box
                     component="span"
                     className="tabular-nums"
-                    sx={{ color: tokens.textMuted, flexShrink: 0, width: 58, fontSize: "0.73rem", pt: "1px" }}
+                    sx={{ color: tokens.textMuted, flexShrink: 0, width: 54, fontSize: "0.71rem", pt: "1px" }}
                   >
                     {formatTimestamp(row.timestamp)}
                   </Box>
@@ -541,14 +530,13 @@ function LogsComponent() {
                     label={row.module}
                     sx={{
                       height: 19,
-                      fontSize: "0.66rem",
+                      fontSize: "0.65rem",
                       fontWeight: 600,
                       flexShrink: 0,
-                      width: 56,
                       borderColor: modColors.borderColor,
                       color: modColors.color,
                       bgcolor: "transparent",
-                      "& .MuiChip-label": { px: 0.6 },
+                      "& .MuiChip-label": { px: 0.7 },
                     }}
                   />
 
@@ -556,7 +544,7 @@ function LogsComponent() {
                     component="span"
                     sx={{
                       color: row.level === "error" ? tokens.err : row.level === "warn" ? tokens.warn : tokens.text,
-                      fontWeight: row.level === "error" || row.level === "success" ? 500 : 400,
+                      fontWeight: row.level === "error" || row.level === "success" ? 600 : 400,
                       wordBreak: "break-word",
                       flex: 1,
                     }}
@@ -571,28 +559,25 @@ function LogsComponent() {
                         flexShrink: 0,
                         px: 0.75,
                         py: 0.1,
-                        borderRadius: 1,
-                        fontSize: "0.67rem",
+                        borderRadius: 999,
+                        fontSize: "0.66rem",
                         color: tokens.textSecondary,
                         bgcolor: tokens.surfaceSubtle,
-                        border: `1px solid ${tokens.border}`,
                         userSelect: "none",
                       }}
                     >
-                      {isExpanded ? "收起" : `+${row.details.length} 行`}
+                      {isExpanded ? "收起" : `+${row.details.length}`}
                     </Box>
                   )}
                 </Box>
 
-                {/* Collapsible Multi-line Details */}
                 {hasDetails && isExpanded && (
                   <Box
                     sx={{
                       mt: 0.75,
-                      ml: { xs: 0, sm: "130px" },
                       px: 1.25,
                       py: 0.85,
-                      borderRadius: 1,
+                      borderRadius: "10px",
                       bgcolor: tokens.surface,
                       border: `1px solid ${tokens.border}`,
                       color: tokens.textSecondary,
