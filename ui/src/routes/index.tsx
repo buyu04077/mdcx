@@ -35,6 +35,7 @@ import { getCurrentConfigOptions } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
+import { ActorRadarDialog } from "@/components/ActorRadarDialog";
 import { LibraryAuditDialog } from "@/components/LibraryAuditDialog";
 import { MultiSourcePickerDialog } from "@/components/MultiSourcePicker";
 import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
@@ -130,6 +131,7 @@ function WorkbenchPage() {
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
   const [auditDialogOpen, setAuditDialogOpen] = useState(false);
   const [multiSourceDialogOpen, setMultiSourceDialogOpen] = useState(false);
+  const [actorRadarDialogOpen, setActorRadarDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -734,6 +736,18 @@ function WorkbenchPage() {
           />
           <Chip
             size="small"
+            onClick={() => setActorRadarDialogOpen(true)}
+            label="演员收藏雷达"
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              fontWeight: 700,
+              bgcolor: tokens.active,
+              color: tokens.accent,
+            }}
+          />
+          <Chip
+            size="small"
             onClick={() => setHistoryDialogOpen(true)}
             label={`历史 ${historyRunsCount} 批`}
             sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
@@ -1165,6 +1179,8 @@ function WorkbenchPage() {
       />
 
       <MultiSourcePickerDialog open={multiSourceDialogOpen} onClose={() => setMultiSourceDialogOpen(false)} />
+
+      <ActorRadarDialog open={actorRadarDialogOpen} onClose={() => setActorRadarDialogOpen(false)} />
     </Box>
   );
 }

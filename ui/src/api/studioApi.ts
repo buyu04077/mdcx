@@ -887,3 +887,74 @@ export async function apiApplyMultiSource(body: ApplySourcePayload): Promise<App
   });
   return data;
 }
+
+// ==================== 阶段5: Emby / Jellyfin 演员收藏雷达 ====================
+
+export interface ActorRadarSummaryItem {
+  name: string;
+  emby_id: string;
+  has_photo: boolean;
+  owned_count: number;
+  sample_numbers: string[];
+  javdb_url: string;
+  source: "emby" | "local" | "both";
+}
+
+export interface ActorRadarActorsResponse {
+  emby_connected: boolean;
+  emby_message: string;
+  scanned_local_movies: number;
+  total_actors: number;
+  actors: ActorRadarSummaryItem[];
+}
+
+export interface ActorFilmItem {
+  number: string;
+  title: string;
+  release: string;
+  url: string;
+  owned: boolean;
+  has_magnet: boolean;
+  has_sub: boolean;
+}
+
+export interface ActorMissingRadarResponse {
+  actor_name: string;
+  resolved_name: string;
+  javdb_url: string;
+  total_known: number;
+  owned_count: number;
+  missing_count: number;
+  pages_fetched: number;
+  truncated: boolean;
+  owned_numbers: string[];
+  missing_items: ActorFilmItem[];
+  owned_items: ActorFilmItem[];
+  warning: string;
+}
+
+export async function apiGetActorRadarActors(): Promise<ActorRadarActorsResponse> {
+  const { data } = await client.get<Ok<ActorRadarActorsResponse>, unknown, true>({
+    url: "/api/v1/studio/actor-radar/actors",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiQueryActorMissingRadar(body: {
+  actor_name: string;
+  emby_id?: string;
+  max_pages?: number;
+}): Promise<ActorMissingRadarResponse> {
+  const { data } = await client.post<Ok<ActorMissingRadarResponse>, unknown, true>({
+    url: "/api/v1/studio/actor-radar/missing",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

@@ -21,6 +21,7 @@ from mdcx.base.number import remove_escape_string
 from mdcx.config.enums import Language, Website
 from mdcx.config.extend import deal_url, get_movie_path_setting
 from mdcx.config.manager import manager
+from mdcx.config.resources import resources
 from mdcx.core.file_crawler import MULTI_LANGUAGE_WEBSITES, _extract_crawler_error
 from mdcx.core.scraper import again_search, start_new_scrape
 from mdcx.crawler import CrawlerProvider
@@ -38,10 +39,10 @@ from mdcx.storage import (
     webdav_registry,
 )
 from mdcx.storage.remote_scraper import resolve_remote_movie_paths
-from mdcx.tools.emby_actor_image import refresh_emby_library
+from mdcx.tools.emby_actor_image import _build_emby_base_prefix, _extract_emby_actor_list_url, refresh_emby_library
 
 from .files import get_allowed_media_dirs
-from .legacy import NfoData, _parse_nfo_xml_bytes, _resolve_nfo_path, _update_nfo_xml_bytes
+from .legacy import NfoData, _parse_cookie_str, _parse_nfo_xml_bytes, _resolve_nfo_path, _update_nfo_xml_bytes
 from .utils import check_path_access
 
 router = APIRouter(prefix="/studio", tags=["手动精品工作台"])
@@ -1420,4 +1421,457 @@ async def apply_multi_source(body: ApplySourceRequest) -> ApplySourceResponse:
         emby_refreshed=emby_refreshed,
         emby_message=emby_message,
         message=msg,
+    )
+
+
+# ==================== 阶段5: Emby / Jellyfin 演员收藏雷达 ====================
+
+_JAVDB_PREFIX_STRIP_RE = re.compile(r"^\d{3,}([A-Za-z]+-\d+)$")
+_MAX_RADAR_NFO_SCAN = 6000
+
+
+class ActorRadarSummaryItem(BaseModel):
+    name: str
+    emby_id: str = ""
+    has_photo: bool = False
+    owned_count: int = 0
+    sample_numbers: list[str] = Field(default_factory=list)
+    javdb_url: str = ""
+    source: Literal["emby", "local", "both"] = "local"
+
+
+class ActorRadarActorsResponse(BaseModel):
+    emby_connected: bool
+    emby_message: str
+    scanned_local_movies: int
+    total_actors: int
+    actors: list[ActorRadarSummaryItem]
+
+
+class ActorFilmItem(BaseModel):
+    number: str
+    title: str
+    release: str
+    url: str
+    owned: bool
+    has_magnet: bool = False
+    has_sub: bool = False
+
+
+class ActorMissingRadarRequest(BaseModel):
+    actor_name: str = Field(..., min_length=1, description="演员姓名或 JavDB 演员主页链接")
+    emby_id: str = Field(default="", description="可选：Emby/Jellyfin 演员 ID，用于直接拉取库内关联影片")
+    max_pages: int = Field(default=6, ge=1, le=20, description="最多抓取的 JavDB 作品页数（每页约 40 部）")
+
+
+class ActorMissingRadarResponse(BaseModel):
+    actor_name: str
+    resolved_name: str
+    javdb_url: str
+    total_known: int
+    owned_count: int
+    missing_count: int
+    pages_fetched: int
+    truncated: bool
+    owned_numbers: list[str]
+    missing_items: list[ActorFilmItem]
+    owned_items: list[ActorFilmItem]
+    warning: str = ""
+
+
+def _canonical_javdb_number(raw: str) -> str:
+    norm = normalize_number_key(raw)
+    m = _JAVDB_PREFIX_STRIP_RE.match(norm)
+    return m.group(1).upper() if m else norm
+
+
+def _collect_local_library_roots() -> list[Path]:
+    candidates: list[str] = []
+    if manager.config.success_output_folder:
+        candidates.append(str(manager.config.success_output_folder))
+    for p in manager.config.local_library or []:
+        if p and str(p).strip():
+            candidates.append(str(p).strip())
+    for p in manager.config.get_media_paths():
+        if p and str(p).strip():
+            candidates.append(str(p).strip())
+
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for raw in candidates:
+        if is_webdav_uri(raw):
+            continue
+        p = Path(raw)
+        if not p.is_absolute():
+            p = Path(manager.data_folder) / p
+        if p.is_dir():
+            resolved = p.resolve(strict=False)
+            if resolved not in seen:
+                seen.add(resolved)
+                roots.append(resolved)
+    return roots
+
+
+def _scan_local_nfo_actors_and_numbers() -> tuple[dict[str, set[str]], set[str], int]:
+    """只读扫描本地媒体库中的 .nfo 文件，提取演员 -> 已收藏番号集合与全局已收藏番号集合。"""
+    actor_numbers: dict[str, set[str]] = defaultdict(set)
+    all_owned: set[str] = set()
+    scanned_movies = 0
+    seen_nfos: set[Path] = set()
+
+    for root in _collect_local_library_roots():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("extrafanart", "extras", "theme-videos")]
+            for fname in filenames:
+                if not fname.lower().endswith(".nfo"):
+                    continue
+                nfo_path = Path(dirpath) / fname
+                if nfo_path in seen_nfos:
+                    continue
+                seen_nfos.add(nfo_path)
+                scanned_movies += 1
+                try:
+                    raw = nfo_path.read_bytes()
+                    nfo = _parse_nfo_xml_bytes(raw, nfo_path.as_posix())
+                except Exception:
+                    continue
+                num = _canonical_javdb_number(nfo.number or nfo_path.stem)
+                if num:
+                    all_owned.add(num)
+                for raw_actor in re.split(r"[,，/]", nfo.actor or ""):
+                    name = raw_actor.strip()
+                    if name and num:
+                        actor_numbers[name].add(num)
+                if scanned_movies >= _MAX_RADAR_NFO_SCAN:
+                    return actor_numbers, all_owned, scanned_movies
+
+    # 补充扫描本地库中尚无 NFO 的视频文件名提取番号，避免漏计已收作品
+    video_exts = _video_exts_lower()
+    for root in _collect_local_library_roots():
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("extrafanart", "extras", "theme-videos")]
+            for fname in filenames:
+                if Path(fname).suffix.lower() not in video_exts:
+                    continue
+                num_raw, _, _, _ = parse_video_hints(str(Path(dirpath) / fname), fname)
+                if num_raw:
+                    all_owned.add(_canonical_javdb_number(num_raw))
+                if len(all_owned) >= _MAX_LIBRARY_INDEX:
+                    return actor_numbers, all_owned, scanned_movies
+
+    return actor_numbers, all_owned, scanned_movies
+
+
+async def _fetch_emby_actors_direct() -> tuple[bool, str, list[dict]]:
+    """直连拉取 Emby / Jellyfin 演员列表（不走外网代理）。"""
+    import httpx
+
+    eff_type = (manager.config.server_type or "emby").lower()
+    eff_url = str(manager.config.emby_url or "").strip().rstrip("/")
+    eff_key = (manager.config.api_key or "").strip()
+    eff_uid = (manager.config.user_id or "").strip()
+    if not eff_url or not eff_key:
+        return False, "未配置 Emby/Jellyfin，当前展示本地 NFO 媒体库演员", []
+
+    url, server_label = _extract_emby_actor_list_url(eff_type, eff_url, eff_key, eff_uid)
+    try:
+        async with httpx.AsyncClient(verify=False, trust_env=False, timeout=10.0) as hc:
+            resp = await hc.get(url)
+        if resp.status_code >= 400:
+            return False, f"{server_label} 响应异常 (HTTP {resp.status_code})，已回退本地 NFO 统计", []
+        payload = resp.json()
+        items = payload.get("Items", []) if isinstance(payload, dict) else []
+        return True, f"已联动 {server_label}（{len(items)} 位演员）", items
+    except Exception as exc:
+        return False, f"{server_label} 连接失败（{exc}），已回退本地 NFO 统计", []
+
+
+async def _fetch_emby_actor_owned_numbers(emby_id: str) -> set[str]:
+    """直连查询 Emby/Jellyfin 中指定演员名下的影片番号集合。"""
+    import httpx
+
+    eff_type = (manager.config.server_type or "emby").lower()
+    eff_url = str(manager.config.emby_url or "").strip().rstrip("/")
+    eff_key = (manager.config.api_key or "").strip()
+    if not emby_id or not eff_url or not eff_key:
+        return set()
+
+    base, prefix, _ = _build_emby_base_prefix(eff_type, eff_url)
+    url = (
+        f"{base}{prefix}/Items?api_key={urllib.parse.quote(eff_key, safe='')}"
+        f"&PersonIds={urllib.parse.quote(emby_id, safe='')}"
+        f"&Recursive=true&IncludeItemTypes=Movie&Fields=OriginalTitle,Path"
+    )
+    found: set[str] = set()
+    try:
+        async with httpx.AsyncClient(verify=False, trust_env=False, timeout=10.0) as hc:
+            resp = await hc.get(url)
+        if resp.status_code >= 400:
+            return found
+        data = resp.json()
+        for item in data.get("Items", []) if isinstance(data, dict) else []:
+            for candidate_str in (item.get("Name") or "", item.get("OriginalTitle") or "", item.get("Path") or ""):
+                if not candidate_str:
+                    continue
+                num_raw = get_file_number(str(candidate_str), manager.config.string)
+                if num_raw:
+                    found.add(_canonical_javdb_number(num_raw))
+                    break
+    except Exception:
+        return found
+    return found
+
+
+def _javdb_base_and_cookies() -> tuple[str, dict[str, str]]:
+    base = str(manager.config.get_site_url(Website.JAVDB) or "https://javdb.com").strip().rstrip("/")
+    raw_cookie = (manager.config.javdb or "").strip()
+    return base, _parse_cookie_str(raw_cookie) if raw_cookie else {}
+
+
+def _normalize_javdb_actor_url(raw_url: str, javdb_base: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    if url.startswith("/"):
+        return f"{javdb_base}{url}"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme in ("http", "https") and parsed.path:
+        # 将内置字典里的默认 javdb.com 替换为当前配置的镜像域
+        if "javdb" in (parsed.hostname or "").lower():
+            return f"{javdb_base}{parsed.path}"
+        return url
+    return ""
+
+
+async def _resolve_javdb_actor_url(actor_input: str, javdb_base: str, cookies: dict[str, str]) -> tuple[str, str]:
+    """解析演员名称对应的 JavDB 演员主页链接：支持直接填 URL、查内置演员字典、或在线搜索 JavDB 演员页。"""
+    cleaned = actor_input.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned, cleaned
+
+    actor_data = resources.get_actor_data(cleaned)
+    resolved_name = str(actor_data.get("zh_cn") or cleaned).strip()
+    mapped_href = str(actor_data.get("href") or "").strip()
+    if mapped_href:
+        normalized = _normalize_javdb_actor_url(mapped_href, javdb_base)
+        if normalized:
+            return normalized, resolved_name
+
+    # 回退在线搜索 JavDB 演员入口（走内置智能分流客户端）
+    search_url = f"{javdb_base}/search?q={urllib.parse.quote(cleaned)}&f=actor"
+    html, _ = await manager.computed.async_client.get_text(search_url, cookies=cookies)
+    if html:
+        tree = etree.fromstring(html, etree.HTMLParser(encoding="utf-8"))
+        hrefs = tree.xpath('//div[@id="actors"]//a[starts-with(@href, "/actors/")]/@href')
+        if not hrefs:
+            hrefs = tree.xpath('//a[starts-with(@href, "/actors/")]/@href')
+        if hrefs:
+            return f"{javdb_base}{hrefs[0]}", resolved_name
+
+    return "", resolved_name
+
+
+def _parse_javdb_actor_page(html: str, javdb_base: str) -> tuple[list[dict], bool]:
+    """解析单页 JavDB 演员作品 HTML，返回作品条目列表与是否存在下一页。"""
+    if not html:
+        return [], False
+    has_next = "pagination-next" in html
+    tree = etree.fromstring(html, etree.HTMLParser(encoding="utf-8"))
+    boxes = tree.xpath('//a[@class="box"]')
+    items: list[dict] = []
+    for box in boxes:
+        nums = box.xpath('.//div[@class="video-title"]/strong/text()')
+        if not nums:
+            continue
+        video_number = nums[0].strip()
+        title_parts = [t.strip() for t in box.xpath('.//div[@class="video-title"]/text()') if t and t.strip()]
+        video_title = " ".join(title_parts)
+        meta_parts = [m.strip() for m in box.xpath('.//div[@class="meta"]/text()') if m and m.strip()]
+        raw_date = meta_parts[0] if meta_parts else ""
+        # 标准化日期为 YYYY-MM-DD
+        date_parts = [p for p in re.split(r"[./-]", raw_date) if p.isdigit()]
+        if len(date_parts) == 3:
+            if len(date_parts[0]) == 2 and len(date_parts[2]) == 4:
+                video_date = f"{date_parts[2]}-{date_parts[0].zfill(2)}-{date_parts[1].zfill(2)}"
+            else:
+                video_date = f"{date_parts[0]}-{date_parts[1].zfill(2)}-{date_parts[2].zfill(2)}"
+        else:
+            video_date = raw_date
+        href = (box.get("href") or "").strip()
+        video_url = f"{javdb_base}{href}" if href.startswith("/") else href
+        has_magnet = bool(box.xpath('.//span[contains(@class, "tag") and contains(@class, "is-success")]'))
+        has_sub = bool(box.xpath('.//span[contains(@class, "tag") and contains(@class, "is-warning")]'))
+        items.append(
+            {
+                "number": video_number,
+                "title": video_title,
+                "release": video_date,
+                "url": video_url,
+                "has_magnet": has_magnet,
+                "has_sub": has_sub,
+            }
+        )
+    return items, has_next
+
+
+@router.get("/actor-radar/actors", summary="获取 Emby 与本地库演员收藏总览", operation_id="getActorRadarActors")
+async def get_actor_radar_actors() -> ActorRadarActorsResponse:
+    """合并 Emby/Jellyfin 演员列表与本地 NFO 收藏统计，返回可视化演员雷达列表。"""
+    (emby_ok, emby_msg, emby_items), (local_actors, _all_owned, scanned_movies) = await asyncio.gather(
+        _fetch_emby_actors_direct(),
+        asyncio.to_thread(_scan_local_nfo_actors_and_numbers),
+    )
+
+    javdb_base, _ = _javdb_base_and_cookies()
+    merged: dict[str, ActorRadarSummaryItem] = {}
+
+    for emby_item in emby_items:
+        name = str(emby_item.get("Name") or "").strip()
+        if not name:
+            continue
+        nums = sorted(local_actors.get(name, set()))
+        href = _normalize_javdb_actor_url(str(resources.get_actor_data(name).get("href") or ""), javdb_base)
+        merged[name] = ActorRadarSummaryItem(
+            name=name,
+            emby_id=str(emby_item.get("Id") or ""),
+            has_photo=bool(emby_item.get("ImageTags")),
+            owned_count=len(nums),
+            sample_numbers=nums[:5],
+            javdb_url=href,
+            source="both" if nums else "emby",
+        )
+
+    for name, num_set in local_actors.items():
+        if name in merged:
+            continue
+        nums = sorted(num_set)
+        href = _normalize_javdb_actor_url(str(resources.get_actor_data(name).get("href") or ""), javdb_base)
+        merged[name] = ActorRadarSummaryItem(
+            name=name,
+            emby_id="",
+            has_photo=False,
+            owned_count=len(nums),
+            sample_numbers=nums[:5],
+            javdb_url=href,
+            source="local",
+        )
+
+    actors_sorted = sorted(
+        merged.values(),
+        key=lambda a: (a.owned_count, 1 if a.has_photo else 0, a.name),
+        reverse=True,
+    )
+
+    return ActorRadarActorsResponse(
+        emby_connected=emby_ok,
+        emby_message=emby_msg,
+        scanned_local_movies=scanned_movies,
+        total_actors=len(actors_sorted),
+        actors=actors_sorted[:500],
+    )
+
+
+@router.post("/actor-radar/missing", summary="查询指定演员结构化缺失番号清单", operation_id="queryActorMissingRadar")
+async def query_actor_missing_radar(body: ActorMissingRadarRequest) -> ActorMissingRadarResponse:
+    """联网拉取指定演员的 JavDB 作品清单并与本地库/Emby 比对，返回结构化已收与缺失列表（零下载器）。"""
+    actor_input = body.actor_name.strip()
+    if not actor_input:
+        raise HTTPException(status_code=400, detail="请填写演员姓名或 JavDB 演员主页链接")
+
+    javdb_base, cookies = _javdb_base_and_cookies()
+
+    # 并行获取本地已收番号、Emby 演员名下番号与演员 JavDB 主页链接
+    (local_actors, local_all_owned, _), emby_owned, (actor_url, resolved_name) = await asyncio.gather(
+        asyncio.to_thread(_scan_local_nfo_actors_and_numbers),
+        _fetch_emby_actor_owned_numbers(body.emby_id.strip()),
+        _resolve_javdb_actor_url(actor_input, javdb_base, cookies),
+    )
+
+    owned_set = set(local_all_owned) | set(emby_owned)
+    if actor_input in local_actors:
+        owned_set |= local_actors[actor_input]
+    if resolved_name in local_actors:
+        owned_set |= local_actors[resolved_name]
+
+    if not actor_url:
+        return ActorMissingRadarResponse(
+            actor_name=actor_input,
+            resolved_name=resolved_name,
+            javdb_url="",
+            total_known=0,
+            owned_count=len(local_actors.get(actor_input, set()) | emby_owned),
+            missing_count=0,
+            pages_fetched=0,
+            truncated=False,
+            owned_numbers=sorted(local_actors.get(actor_input, set()) | emby_owned),
+            missing_items=[],
+            owned_items=[],
+            warning=f"未能自动定位 [{actor_input}] 的 JavDB 主页，可直接粘贴该演员的 JavDB 链接再查，或检查代理/Cookie 配置。",
+        )
+
+    films_by_num: dict[str, dict] = {}
+    pages_fetched = 0
+    truncated = False
+    warning = ""
+
+    for page in range(1, body.max_pages + 1):
+        sep = "&" if "?" in actor_url else "?"
+        page_url = f"{actor_url}{sep}page={page}"
+        html, err = await manager.computed.async_client.get_text(page_url, cookies=cookies)
+        if html is None:
+            warning = f"抓取第 {page} 页失败：{err or '网络请求异常'}"
+            break
+        if "The owner of this website has banned your access" in html:
+            warning = "JavDB 暂时限制了当前出口 IP 访问，请前往「代理」页切换非日本节点后重试。"
+            break
+        if "Cloudflare" in html and 'class="box"' not in html:
+            warning = "遇到 Cloudflare 验证拦截，请在设置中更新 JavDB Cookie 或更换出口节点。"
+            break
+
+        pages_fetched += 1
+        page_items, has_next = _parse_javdb_actor_page(html, javdb_base)
+        for item in page_items:
+            canon = _canonical_javdb_number(item["number"])
+            if canon and canon not in films_by_num:
+                films_by_num[canon] = item
+
+        if not has_next:
+            break
+        if page == body.max_pages:
+            truncated = True
+
+    missing_items: list[ActorFilmItem] = []
+    owned_items: list[ActorFilmItem] = []
+    for canon, item in films_by_num.items():
+        is_owned = canon in owned_set or normalize_number_key(item["number"]) in owned_set
+        film = ActorFilmItem(
+            number=item["number"],
+            title=item["title"],
+            release=item["release"],
+            url=item["url"],
+            owned=is_owned,
+            has_magnet=item["has_magnet"],
+            has_sub=item["has_sub"],
+        )
+        if is_owned:
+            owned_items.append(film)
+        else:
+            missing_items.append(film)
+
+    missing_items.sort(key=lambda x: (x.release, x.number), reverse=True)
+    owned_items.sort(key=lambda x: (x.release, x.number), reverse=True)
+
+    return ActorMissingRadarResponse(
+        actor_name=actor_input,
+        resolved_name=resolved_name,
+        javdb_url=actor_url,
+        total_known=len(films_by_num),
+        owned_count=len(owned_items),
+        missing_count=len(missing_items),
+        pages_fetched=pages_fetched,
+        truncated=truncated,
+        owned_numbers=[f.number for f in owned_items],
+        missing_items=missing_items,
+        owned_items=owned_items,
+        warning=warning,
     )

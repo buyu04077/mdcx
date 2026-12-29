@@ -47,6 +47,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { WebsiteSchema } from "@/client/schemas.gen";
 import type { Website } from "@/client/types.gen";
+import { ActorRadarDialog } from "@/components/ActorRadarDialog";
 import { FileBrowser } from "@/components/FileBrowser";
 import {
   CloseIcon,
@@ -96,6 +97,7 @@ function ToolComponent() {
 
   // 03 缺失番号查询
   const [missingActors, setMissingActors] = useState("");
+  const [actorRadarOpen, setActorRadarOpen] = useState(false);
   const findMissingMut = useMutation({ mutationFn: apiFindMissingNumbers });
   useEffect(() => {
     if (configQ.data?.actors_name) {
@@ -449,7 +451,24 @@ function ToolComponent() {
             </Box>
           </Box>
 
-          <Box sx={{ display: "flex", justifyContent: "flex-end", pt: 1.5, borderTop: `1px solid ${tokens.border}` }}>
+          <Box
+            sx={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
+              gap: 1,
+              pt: 1.5,
+              borderTop: `1px solid ${tokens.border}`,
+            }}
+          >
+            <Button
+              variant="contained"
+              size="small"
+              onClick={() => setActorRadarOpen(true)}
+              sx={{ color: "#fff", "&:hover": { color: "#fff" } }}
+            >
+              打开可视化演员雷达
+            </Button>
             <Button
               variant="outlined"
               size="small"
@@ -461,7 +480,7 @@ function ToolComponent() {
               }
               disabled={findMissingMut.isPending}
             >
-              {findMissingMut.isPending ? "查询中..." : "开始查询缺失番号"}
+              {findMissingMut.isPending ? "查询中..." : "日志模式查缺"}
             </Button>
           </Box>
         </Paper>
@@ -928,6 +947,11 @@ function ToolComponent() {
           />
         </DialogContent>
       </Dialog>
+      <ActorRadarDialog
+        open={actorRadarOpen}
+        onClose={() => setActorRadarOpen(false)}
+        initialActor={missingActors.split(/[,，]/)[0]?.trim() || ""}
+      />
     </Box>
   );
 }
