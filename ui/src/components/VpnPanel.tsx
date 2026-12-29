@@ -137,7 +137,10 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
       syncStatus(data);
       showSuccess(data.enabled ? `内置代理已开启（${data.selected_node || "默认"}）` : "内置代理已关闭");
     },
-    onError: (err) => showError(`切换开关失败：${getVpnErrorMessage(err)}`),
+    onError: (err) => {
+      showError(`切换开关失败：${getVpnErrorMessage(err)}`);
+      queryClient.invalidateQueries({ queryKey: ["vpnStatus"] });
+    },
   });
 
   const selectMut = useMutation({
@@ -146,7 +149,10 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
       syncStatus(data);
       showSuccess(`已切换至节点：${data.selected_node}`);
     },
-    onError: (err) => showError(`切换节点失败：${getVpnErrorMessage(err)}`),
+    onError: (err) => {
+      showError(`切换节点失败：${getVpnErrorMessage(err)}`);
+      queryClient.invalidateQueries({ queryKey: ["vpnStatus"] });
+    },
   });
 
   const testAllMut = useMutation({

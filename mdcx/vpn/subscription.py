@@ -20,6 +20,7 @@ SUPPORTED_URI_SCHEMES = (
     "hy2://",
     "hysteria://",
     "tuic://",
+    "anytls://",
     "socks5://",
     "socks://",
     "http://",
@@ -217,6 +218,59 @@ def _extract_uri_lines(text: str) -> list[str]:
     return lines
 
 
+def sanitize_clash_proxies(raw_proxies: list[Any]) -> tuple[list[dict[str, Any]], list[ParsedNodeMeta]]:
+    """清洗 Clash/Mihomo proxies 列表：去重命名、移除容器不安全或悬空引用字段、规整端口类型。"""
+    sanitized_proxies: list[dict[str, Any]] = []
+    nodes: list[ParsedNodeMeta] = []
+    seen_names: dict[str, int] = {}
+
+    for item in raw_proxies:
+        if not isinstance(item, dict):
+            continue
+        raw_name = str(item.get("name") or "").strip()
+        proxy_type = str(item.get("type") or "").strip().lower()
+        server = str(item.get("server") or "").strip()
+        if not raw_name or not proxy_type or not server:
+            continue
+
+        # 防止同名节点导致 mihomo 启动失败
+        count = seen_names.get(raw_name, 0)
+        seen_names[raw_name] = count + 1
+        final_name = raw_name if count == 0 else f"{raw_name} ({count + 1})"
+
+        clean_item = dict(item)
+        clean_item["name"] = final_name
+        # 剔除可能绑定宿主机网卡或路由标记的字段
+        clean_item.pop("interface-name", None)
+        clean_item.pop("routing-mark", None)
+        # 规范字符串端口为整数
+        raw_port = clean_item.get("port")
+        if isinstance(raw_port, str) and raw_port.strip().isdigit():
+            clean_item["port"] = int(raw_port.strip())
+
+        sanitized_proxies.append(clean_item)
+
+        region, region_label = classify_region(final_name)
+        nodes.append(
+            ParsedNodeMeta(
+                name=final_name,
+                protocol=proxy_type,
+                region=region,
+                region_label=region_label,
+                is_info=is_info_placeholder_node(final_name),
+            )
+        )
+
+    # 移除指向已剥离策略组的悬空 dialer-proxy，避免 mihomo 校验报错
+    valid_names = {p["name"] for p in sanitized_proxies}
+    for p in sanitized_proxies:
+        dp = p.get("dialer-proxy")
+        if dp and str(dp) not in valid_names:
+            p.pop("dialer-proxy", None)
+
+    return sanitized_proxies, nodes
+
+
 def parse_subscription_content(raw_text: str, *, fallback_name: str = "") -> SubscriptionParseResult:
     """
     解析任意常见一键导入订阅内容，并剥离任何机场下发的非节点配置（如 allow-lan / rules / external-controller）：
@@ -267,38 +321,7 @@ def parse_subscription_content(raw_text: str, *, fallback_name: str = "") -> Sub
     if not raw_proxies:
         raise ValueError("订阅中未找到任何可用代理节点（缺少 proxies 字段或节点列表为空）。")
 
-    sanitized_proxies: list[dict[str, Any]] = []
-    nodes: list[ParsedNodeMeta] = []
-    seen_names: dict[str, int] = {}
-
-    for item in raw_proxies:
-        if not isinstance(item, dict):
-            continue
-        raw_name = str(item.get("name") or "").strip()
-        proxy_type = str(item.get("type") or "").strip().lower()
-        server = str(item.get("server") or "").strip()
-        if not raw_name or not proxy_type or not server:
-            continue
-
-        # 防止同名节点导致 mihomo 启动失败
-        count = seen_names.get(raw_name, 0)
-        seen_names[raw_name] = count + 1
-        final_name = raw_name if count == 0 else f"{raw_name} ({count + 1})"
-
-        clean_item = dict(item)
-        clean_item["name"] = final_name
-        sanitized_proxies.append(clean_item)
-
-        region, region_label = classify_region(final_name)
-        nodes.append(
-            ParsedNodeMeta(
-                name=final_name,
-                protocol=proxy_type,
-                region=region,
-                region_label=region_label,
-                is_info=is_info_placeholder_node(final_name),
-            )
-        )
+    sanitized_proxies, nodes = sanitize_clash_proxies(raw_proxies)
 
     if not sanitized_proxies:
         raise ValueError("订阅中未包含格式完整的有效代理节点。")

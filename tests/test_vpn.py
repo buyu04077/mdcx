@@ -218,3 +218,246 @@ def test_vpn_api_endpoints_require_auth_and_respond(tmp_path: Path, monkeypatch:
         r_clr = client.delete("/api/v1/vpn/subscription", headers=headers)
         assert r_clr.status_code == 200
         assert r_clr.json()["node_count"] == 0
+
+
+def test_sanitize_clash_proxies_strips_dangling_dialer_and_normalizes_port():
+    raw_yaml = """
+proxies:
+  - name: "TW-Node-1"
+    type: trojan
+    server: tw1.example.com
+    port: "443"
+    password: abc
+    interface-name: eth0
+    routing-mark: 666
+    dialer-proxy: "已剥离的中转组"
+  - name: "TW-Node-2"
+    type: anytls
+    server: tw2.example.com
+    port: 443
+    password: def
+    dialer-proxy: "TW-Node-1"
+"""
+    res = parse_subscription_content(raw_yaml)
+    dumped = yaml.safe_load(res.provider_text)
+    p1, p2 = dumped["proxies"]
+    assert p1["port"] == 443
+    assert "interface-name" not in p1
+    assert "routing-mark" not in p1
+    assert "dialer-proxy" not in p1  # 指向不存在策略组时自动剔除
+    assert p2["dialer-proxy"] == "TW-Node-1"  # 指向同订阅有效节点时保留
+
+
+def test_runtime_config_inline_proxies_mode():
+    proxies = [
+        {"name": "TW-Trojan", "type": "trojan", "server": "a.example.com", "port": 443, "password": "x"},
+        {"name": "TW-AnyTLS", "type": "anytls", "server": "b.example.com", "port": 443, "password": "y"},
+    ]
+    text = build_runtime_config(
+        mixed_port=17890,
+        controller_port=19090,
+        secret="sec",
+        inline_proxies=proxies,
+    )
+    cfg = yaml.safe_load(text)
+    assert "proxy-providers" not in cfg
+    assert [p["name"] for p in cfg["proxies"]] == ["TW-Trojan", "TW-AnyTLS"]
+    assert cfg["proxy-groups"][0]["proxies"] == ["TW-Trojan", "TW-AnyTLS"]
+    assert cfg["bind-address"] == "127.0.0.1"
+    assert cfg["allow-lan"] is False
+
+
+@pytest.mark.asyncio
+async def test_vpn_manager_re_enable_waits_for_proxies_race_and_inlines_clash(tmp_path: Path):
+    """复现关闭后再开启：/version 先于 /proxies 就绪时必须等待节点出现，且 Clash YAML 自动内联 proxies。"""
+    mgr = VpnManager(data_dir=tmp_path / "vpn")
+    clash_yaml = """
+proxies:
+  - name: "TW-Trojan-01"
+    type: trojan
+    server: tw1.example.com
+    port: 443
+    password: secret
+  - name: "JP-AnyTLS-02"
+    type: anytls
+    server: jp2.example.com
+    port: 443
+    password: secret
+"""
+    with patch("mdcx.vpn.manager.find_mihomo_binary", return_value=None):
+        await mgr.import_subscription(clash_yaml, auto_enable=False)
+
+    fake_bin = tmp_path / "mihomo"
+    fake_bin.write_text("", encoding="utf-8")
+
+    # 模拟 mihomo -t 通过 + mihomo 主进程常驻
+    class _FakeProc:
+        def __init__(self, rc=None, out=b""):
+            self.returncode = rc
+            self.stdout = AsyncMock()
+            self.stdout.readline = AsyncMock(return_value=b"")
+            self._out = out
+            self.terminated = False
+
+        async def communicate(self):
+            return self._out, b""
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = 0
+
+        def kill(self):
+            self.terminated = True
+            self.returncode = -9
+
+        async def wait(self):
+            return self.returncode
+
+    spawned: list[_FakeProc] = []
+
+    async def fake_exec(*args, **kwargs):
+        if "-t" in args:
+            return _FakeProc(rc=0, out=b"test is successful\n")
+        p = _FakeProc(rc=None)
+        spawned.append(p)
+        return p
+
+    # 模拟 /version 立刻 200，但 /proxies 前 2 次返回空/COMPATIBLE，第 3 次返回真实节点
+    proxies_calls = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, code: int, payload: dict):
+            self.status_code = code
+            self._payload = payload
+            self.content = b"{}"
+            self.text = "{}"
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            assert kwargs.get("trust_env") is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str, **kwargs):
+            if url.endswith("/version"):
+                return _FakeResp(200, {"version": "v1.19.10"})
+            if url.endswith("/proxies"):
+                proxies_calls["n"] += 1
+                if proxies_calls["n"] == 1:
+                    return _FakeResp(200, {"proxies": {}})
+                if proxies_calls["n"] == 2:
+                    return _FakeResp(200, {"proxies": {"PROXY": {"all": ["COMPATIBLE"], "now": "COMPATIBLE"}}})
+                return _FakeResp(
+                    200,
+                    {
+                        "proxies": {
+                            "PROXY": {"all": ["TW-Trojan-01", "JP-AnyTLS-02"], "now": "TW-Trojan-01"},
+                            "TW-Trojan-01": {"type": "Trojan", "history": []},
+                            "JP-AnyTLS-02": {"type": "AnyTLS", "history": []},
+                        }
+                    },
+                )
+            return _FakeResp(200, {})
+
+        async def request(self, method: str, url: str, **kwargs):
+            if method == "GET" and url.endswith("/proxies"):
+                return _FakeResp(
+                    200,
+                    {
+                        "proxies": {
+                            "PROXY": {"all": ["TW-Trojan-01", "JP-AnyTLS-02"], "now": "TW-Trojan-01"},
+                            "TW-Trojan-01": {"type": "Trojan", "history": []},
+                            "JP-AnyTLS-02": {"type": "AnyTLS", "history": []},
+                        }
+                    },
+                )
+            return _FakeResp(204, {})
+
+    with (
+        patch("mdcx.vpn.manager.find_mihomo_binary", return_value=fake_bin),
+        patch("asyncio.create_subprocess_exec", side_effect=fake_exec),
+        patch("mdcx.vpn.manager.httpx.AsyncClient", _FakeClient),
+        patch("mdcx.vpn.manager.refresh_runtime_clients"),
+    ):
+        # 1. 先关闭
+        st_off = await mgr.set_enabled(False)
+        assert st_off["enabled"] is False
+        assert st_off["running"] is False
+
+        # 2. 再次开启（经历前两次空 /proxies 竞态后仍成功拉起）
+        st_on = await mgr.set_enabled(True)
+        assert st_on["enabled"] is True
+        assert st_on["running"] is True
+        assert st_on["selected_node"] == "TW-Trojan-01"
+        assert proxies_calls["n"] >= 3
+
+        # 确认生成的是 inline proxies，不含 proxy-providers
+        runtime_cfg = yaml.safe_load(mgr.runtime_config_file.read_text(encoding="utf-8"))
+        assert "proxy-providers" not in runtime_cfg
+        assert len(runtime_cfg["proxies"]) == 2
+
+        await mgr.set_enabled(False)
+        assert spawned[-1].terminated is True
+
+
+@pytest.mark.asyncio
+async def test_vpn_manager_auto_prunes_single_bad_node_via_mihomo_test(tmp_path: Path):
+    """若订阅中混入 1 个内核不兼容节点，_validate_and_prune_inline_proxies 应只剔除坏节点并保留其余可用节点。"""
+    mgr = VpnManager(data_dir=tmp_path / "vpn")
+    mgr.vpn_dir.mkdir(parents=True, exist_ok=True)
+    fake_bin = tmp_path / "mihomo"
+    fake_bin.write_text("", encoding="utf-8")
+
+    proxies = [
+        {"name": "Good-1", "type": "trojan", "server": "a.com", "port": 443, "password": "1"},
+        {"name": "Broken-Node", "type": "badproto", "server": "b.com", "port": 443},
+        {"name": "Good-2", "type": "trojan", "server": "c.com", "port": 443, "password": "2"},
+    ]
+
+    class _TestProc:
+        def __init__(self, rc: int, out: bytes):
+            self.returncode = rc
+            self._out = out
+
+        async def communicate(self):
+            return self._out, b""
+
+    async def fake_exec(*args, **kwargs):
+        cfg = yaml.safe_load(mgr.runtime_config_file.read_text(encoding="utf-8"))
+        names = [p["name"] for p in cfg.get("proxies") or []]
+        if "Broken-Node" in names:
+            idx = names.index("Broken-Node")
+            return _TestProc(1, f"ERR parse config error: proxy {idx} error: unsupported proxy type: badproto\n".encode())
+        return _TestProc(0, b"configuration file test is successful\n")
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        valid, skipped = await mgr._validate_and_prune_inline_proxies(fake_bin, proxies, {})
+        assert [p["name"] for p in valid] == ["Good-1", "Good-2"]
+        assert skipped == ["Broken-Node"]
+
+
+@pytest.mark.asyncio
+async def test_vpn_manager_toggle_failure_stops_leaked_process(tmp_path: Path):
+    """开启失败时必须立即停止已拉起的 mihomo 子进程，防止僵尸进程残留占口。"""
+    mgr = VpnManager(data_dir=tmp_path / "vpn")
+    with patch("mdcx.vpn.manager.find_mihomo_binary", return_value=None):
+        await mgr.import_subscription("vless://u@jp.example.com:443#JP-01", auto_enable=False)
+
+    stop_mock = AsyncMock()
+    with (
+        patch.object(mgr, "_start_core_locked", new=AsyncMock()),
+        patch.object(mgr, "_apply_node_selection_locked", side_effect=RuntimeError("mock boom")),
+        patch.object(mgr, "_stop_core_locked", stop_mock),
+        patch("mdcx.vpn.manager.refresh_runtime_clients"),
+    ):
+        with pytest.raises(RuntimeError, match="mock boom"):
+            await mgr.set_enabled(True)
+        assert stop_mock.await_count == 1
+        assert mgr.get_state().enabled is False

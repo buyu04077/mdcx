@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import shutil
 import urllib.parse
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import yaml
 
 from ..consts import DATA_ROOT, MAIN_PATH
 from ..signals import signal
@@ -22,11 +24,14 @@ from .subscription import (
     classify_region,
     fetch_and_parse_subscription,
     is_info_placeholder_node,
+    sanitize_clash_proxies,
 )
 
 DEFAULT_TEST_URL = "https://www.gstatic.com/generate_204"
 DEFAULT_MIXED_PORT = int(os.environ.get("MDCX_VPN_PORT", "17890") or "17890")
 DEFAULT_CONTROLLER_PORT = int(os.environ.get("MDCX_VPN_API_PORT", "19090") or "19090")
+_RESERVED_PROXY_NAMES = frozenset({"DIRECT", "REJECT", "COMPATIBLE"})
+_MIHOMO_PROXY_INDEX_ERR_RE = re.compile(r"proxy\s+(\d+)\s+error", re.IGNORECASE)
 
 
 @dataclass
@@ -283,6 +288,113 @@ class VpnManager:
             except Exception:
                 pass
 
+    def _build_mihomo_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        vpn_dir_str = str(self.vpn_dir.resolve())
+        existing = env.get("SAFE_PATHS", "").strip()
+        if existing:
+            parts = [p for p in existing.split(os.pathsep) if p]
+            if vpn_dir_str not in parts:
+                parts.append(vpn_dir_str)
+            env["SAFE_PATHS"] = os.pathsep.join(parts)
+        else:
+            env["SAFE_PATHS"] = vpn_dir_str
+        return env
+
+    def _load_inline_clash_proxies(self) -> list[dict[str, Any]] | None:
+        """若持久化 provider.yaml 是 Clash YAML，直接提取并二次清洗出 inline proxies，彻底避免 file provider 竞态。"""
+        if not self.provider_file.is_file():
+            return None
+        try:
+            raw_text = self.provider_file.read_text(encoding="utf-8").lstrip("\ufeff").strip()
+            if not raw_text:
+                return None
+            # 明文多行 URI（如 vless:// / trojan://）直接交由 mihomo file provider 解析
+            first_line = raw_text.splitlines()[0].strip()
+            if "://" in first_line and not first_line.startswith(("proxies:", "-")):
+                return None
+            parsed = yaml.safe_load(raw_text)
+        except Exception:
+            return None
+
+        raw_list: list[Any] = []
+        if isinstance(parsed, dict) and isinstance(parsed.get("proxies"), list):
+            raw_list = parsed["proxies"]
+        elif isinstance(parsed, list):
+            raw_list = parsed
+        if not raw_list:
+            return None
+
+        cleaned, _ = sanitize_clash_proxies(raw_list)
+        return cleaned or None
+
+    async def _validate_and_prune_inline_proxies(
+        self,
+        binary: Path,
+        proxies: list[dict[str, Any]],
+        env: dict[str, str],
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """
+        用 `mihomo -t` 预检 inline proxies；若订阅中混入个别不兼容节点（如旧格式/缺失字段），
+        仅剔除对应报错节点并保留其余全部可用节点，避免单个坏节点导致整份订阅无法启动。
+        """
+        working = list(proxies)
+        skipped: list[str] = []
+        max_prune = min(max(len(working) - 1, 0), 25)
+
+        for _ in range(max_prune + 1):
+            runtime_yaml = build_runtime_config(
+                mixed_port=self.mixed_port,
+                controller_port=self.controller_port,
+                secret=self._secret,
+                provider_filename=self.provider_file.name,
+                inline_proxies=working,
+            )
+            self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
+
+            try:
+                chk = await asyncio.create_subprocess_exec(
+                    str(binary),
+                    "-t",
+                    "-d",
+                    str(self.vpn_dir),
+                    "-f",
+                    str(self.runtime_config_file),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=env,
+                )
+                out_bytes, _ = await asyncio.wait_for(chk.communicate(), timeout=5.0)
+            except TimeoutError:
+                try:
+                    chk.kill()
+                    await chk.wait()
+                except Exception:
+                    pass
+                return working, skipped
+            except Exception:
+                return working, skipped
+
+            if chk.returncode == 0:
+                return working, skipped
+
+            out_text = (out_bytes or b"").decode("utf-8", errors="replace").strip()
+            for line in out_text.splitlines()[-5:]:
+                if line.strip():
+                    self._recent_logs.append(line.strip())
+
+            m = _MIHOMO_PROXY_INDEX_ERR_RE.search(out_text)
+            if m and len(working) > 1:
+                bad_idx = int(m.group(1))
+                if 0 <= bad_idx < len(working):
+                    removed = working.pop(bad_idx)
+                    skipped.append(str(removed.get("name") or f"#{bad_idx}"))
+                    continue
+            # 无法定位单节点或全部均不兼容，停止裁剪交由启动阶段透出真实内核日志
+            break
+
+        return working, skipped
+
     async def _start_core_locked(self) -> None:
         binary = find_mihomo_binary()
         if binary is None:
@@ -295,16 +407,35 @@ class VpnManager:
         await self._stop_core_locked()
         self.vpn_dir.mkdir(parents=True, exist_ok=True)
         self._secret = secrets.token_hex(24)
-
-        runtime_yaml = build_runtime_config(
-            mixed_port=self.mixed_port,
-            controller_port=self.controller_port,
-            secret=self._secret,
-            provider_filename=self.provider_file.name,
-        )
-        self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
-
         self._recent_logs.clear()
+
+        env = self._build_mihomo_env()
+        inline_proxies = self._load_inline_clash_proxies()
+        skipped_nodes: list[str] = []
+
+        if inline_proxies:
+            inline_proxies, skipped_nodes = await self._validate_and_prune_inline_proxies(binary, inline_proxies, env)
+            runtime_yaml = build_runtime_config(
+                mixed_port=self.mixed_port,
+                controller_port=self.controller_port,
+                secret=self._secret,
+                provider_filename=self.provider_file.name,
+                inline_proxies=inline_proxies,
+            )
+            self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
+            if skipped_nodes:
+                signal.show_net_info(
+                    f"⚠️ 已自动跳过 {len(skipped_nodes)} 个内核不兼容节点：{', '.join(skipped_nodes[:3])}"
+                )
+        else:
+            runtime_yaml = build_runtime_config(
+                mixed_port=self.mixed_port,
+                controller_port=self.controller_port,
+                secret=self._secret,
+                provider_filename=self.provider_file.name,
+            )
+            self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
+
         proc = await asyncio.create_subprocess_exec(
             str(binary),
             "-d",
@@ -313,29 +444,60 @@ class VpnManager:
             str(self.runtime_config_file),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            env=env,
         )
         self._proc = proc
         self._stdout_task = asyncio.create_task(self._drain_output(proc))
 
-        # 轮询等待本地 Controller 就绪（最多 6 秒）
-        ready = False
-        async with httpx.AsyncClient(timeout=1.5) as hc:
-            for _ in range(30):
+        # 轮询等待本地 Controller 就绪且 PROXY 策略组加载出真实节点（最多 8 秒），消除 /version -> /proxies 启动竞态
+        version_ready = False
+        nodes_ready = False
+        provider_nudged = False
+        async with httpx.AsyncClient(timeout=1.5, trust_env=False) as hc:
+            for attempt in range(40):
                 if proc.returncode is not None:
                     break
                 try:
-                    resp = await hc.get(f"{self.controller_base}/version", headers=self._controller_headers())
-                    if resp.status_code == 200:
-                        ready = True
-                        break
+                    if not version_ready:
+                        v_resp = await hc.get(f"{self.controller_base}/version", headers=self._controller_headers())
+                        if v_resp.status_code == 200:
+                            version_ready = True
+
+                    if version_ready:
+                        p_resp = await hc.get(f"{self.controller_base}/proxies", headers=self._controller_headers())
+                        if p_resp.status_code == 200:
+                            p_data = p_resp.json()
+                            group = (p_data.get("proxies") or {}).get("PROXY") or {}
+                            live_nodes = [
+                                str(n) for n in (group.get("all") or []) if str(n) not in _RESERVED_PROXY_NAMES
+                            ]
+                            if live_nodes:
+                                nodes_ready = True
+                                break
+                        # 若为 file provider 模式且 0.8s 后仍未就绪，主动触发一次 provider 刷新
+                        if inline_proxies is None and not provider_nudged and attempt >= 4:
+                            provider_nudged = True
+                            try:
+                                await hc.put(
+                                    f"{self.controller_base}/providers/proxies/sub",
+                                    headers=self._controller_headers(),
+                                )
+                            except Exception:
+                                pass
                 except Exception:
                     pass
                 await asyncio.sleep(0.2)
 
-        if not ready:
+        if not version_ready:
             tail = " | ".join(list(self._recent_logs)[-5:])
             await self._stop_core_locked()
             raise RuntimeError(f"内置代理内核启动超时或异常退出：{tail or '无日志输出'}")
+
+        if not nodes_ready:
+            tail = " | ".join(list(self._recent_logs)[-5:])
+            await self._stop_core_locked()
+            extra = f"（内核日志：{tail}）" if tail else ""
+            raise RuntimeError(f"订阅中未加载出任何可用节点，请检查订阅链接格式。{extra}")
 
     async def _controller_request(
         self,
@@ -348,7 +510,7 @@ class VpnManager:
     ) -> dict[str, Any]:
         if not self.is_running:
             raise RuntimeError("内置代理内核未运行")
-        async with httpx.AsyncClient(timeout=timeout) as hc:
+        async with httpx.AsyncClient(timeout=timeout, trust_env=False) as hc:
             resp = await hc.request(
                 method,
                 f"{self.controller_base}{path}",
@@ -367,14 +529,16 @@ class VpnManager:
         data = await self._controller_request("GET", "/proxies", timeout=5.0)
         proxies = data.get("proxies") or {}
         group = proxies.get("PROXY") or {}
-        node_names: list[str] = [str(n) for n in (group.get("all") or []) if str(n) not in ("DIRECT", "REJECT")]
+        node_names: list[str] = [str(n) for n in (group.get("all") or []) if str(n) not in _RESERVED_PROXY_NAMES]
         current_now = str(group.get("now") or "")
         return node_names, current_now, proxies
 
     async def _apply_node_selection_locked(self, node_name: str, *, ignore_missing: bool = False) -> str:
         node_names, current_now, _ = await self._fetch_live_group_info()
         if not node_names:
-            raise RuntimeError("订阅中未加载出任何可用节点，请检查订阅链接格式。")
+            tail = " | ".join(list(self._recent_logs)[-5:])
+            extra = f"（内核日志：{tail}）" if tail else ""
+            raise RuntimeError(f"订阅中未加载出任何可用节点，请检查订阅链接格式。{extra}")
 
         target = node_name
         if target not in node_names:
@@ -432,12 +596,20 @@ class VpnManager:
                 st.enabled = True
                 self._save_state()
                 if self.core_installed:
-                    await self._start_core_locked()
-                    selected = await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
-                    refresh_runtime_clients()
-                    signal.show_net_info(
-                        f"🛡️ 已导入订阅「{st.subscription_name}」（共 {len(parsed.nodes)} 个节点），当前节点：{selected}"
-                    )
+                    try:
+                        await self._start_core_locked()
+                        selected = await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
+                        refresh_runtime_clients()
+                        signal.show_net_info(
+                            f"🛡️ 已导入订阅「{st.subscription_name}」（共 {len(parsed.nodes)} 个节点），当前节点：{selected}"
+                        )
+                    except Exception as exc:
+                        await self._stop_core_locked()
+                        st.enabled = False
+                        st.last_error = str(exc)
+                        self._save_state()
+                        refresh_runtime_clients()
+                        raise
                 else:
                     st.last_error = "订阅已保存，但当前本机未安装 mihomo 内核（Docker / 飞牛镜像会自动内置并生效）。"
                     self._save_state()
@@ -472,6 +644,7 @@ class VpnManager:
                     selected = await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
                     signal.show_net_info(f"🛡️ 内置代理已开启（仅本应用生效 · 当前节点：{selected}）")
                 except Exception as exc:
+                    await self._stop_core_locked()
                     st.enabled = False
                     st.last_error = str(exc)
                     self._save_state()
@@ -495,10 +668,20 @@ class VpnManager:
                 st.selected_node = node_name
                 if self.core_installed:
                     st.enabled = True
-                    await self._start_core_locked()
-                    selected = await self._apply_node_selection_locked(node_name, ignore_missing=False)
-                    refresh_runtime_clients()
-                    signal.show_net_info(f"🛡️ 已开启内置代理并切换至节点：{selected}")
+                    st.last_error = ""
+                    self._save_state()
+                    try:
+                        await self._start_core_locked()
+                        selected = await self._apply_node_selection_locked(node_name, ignore_missing=False)
+                        refresh_runtime_clients()
+                        signal.show_net_info(f"🛡️ 已开启内置代理并切换至节点：{selected}")
+                    except Exception as exc:
+                        await self._stop_core_locked()
+                        st.enabled = False
+                        st.last_error = str(exc)
+                        self._save_state()
+                        refresh_runtime_clients()
+                        raise
                 else:
                     self._save_state()
             else:

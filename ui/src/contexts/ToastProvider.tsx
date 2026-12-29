@@ -77,8 +77,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
             onClose={() => handleClose(toast.id)}
             anchorOrigin={{ vertical: "top", horizontal: "right" }}
             sx={{
-              top: `${24 + index * 72}px !important`, // 增加间距以防重叠
-              zIndex: 1400 + index, // 确保层级正确
+              top: `${12 + index * 68}px !important`,
+              left: { xs: "12px !important", sm: "auto !important" },
+              right: { xs: "12px !important", sm: "16px !important" },
+              zIndex: 1400 + index,
             }}
           >
             <Alert
@@ -87,13 +89,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               variant="filled"
               sx={{
                 width: "100%",
-                minWidth: "300px",
+                minWidth: { xs: 0, sm: "300px" },
                 maxWidth: "500px",
-                fontSize: "0.875rem",
+                fontSize: "0.84rem",
                 color: "white",
-                boxShadow: "0 4px 12px rgba(0, 0, 0, 0.15)",
-                borderRadius: "8px",
-                "& .MuiAlert-icon": { fontSize: "1.25rem" },
+                boxShadow: "0 6px 20px rgba(15, 23, 42, 0.18)",
+                borderRadius: "14px",
+                "& .MuiAlert-icon": { fontSize: "1.2rem" },
                 "& .MuiAlert-action": { padding: "0 4px" },
               }}
             >

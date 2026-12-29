@@ -28,8 +28,13 @@ def build_runtime_config(
     controller_port: int,
     secret: str,
     provider_filename: str = "provider.yaml",
+    inline_proxies: list[dict[str, Any]] | None = None,
 ) -> str:
-    """生成严格仅限容器/本机回环访问的 mihomo 运行时配置（永不对外开放，自动直连局域网私有 IP）。"""
+    """
+    生成严格仅限容器/本机回环访问的 mihomo 运行时配置（永不对外开放，自动直连局域网私有 IP）。
+    - Clash YAML 订阅优先采用 inline_proxies 同步加载，彻底消除 proxy-providers 异步初始化竞态与路径限制；
+    - Base64 / 多行 URI 订阅继续走 file proxy-provider 让 mihomo 原生解析各类 URI 协议。
+    """
     cfg: dict[str, Any] = {
         "mixed-port": mixed_port,
         "bind-address": "127.0.0.1",
@@ -45,7 +50,19 @@ def build_runtime_config(
         "dns": {
             "enable": False,
         },
-        "proxy-providers": {
+    }
+
+    if inline_proxies:
+        cfg["proxies"] = inline_proxies
+        cfg["proxy-groups"] = [
+            {
+                "name": "PROXY",
+                "type": "select",
+                "proxies": [str(p["name"]) for p in inline_proxies],
+            }
+        ]
+    else:
+        cfg["proxy-providers"] = {
             "sub": {
                 "type": "file",
                 "path": f"./{provider_filename}",
@@ -53,14 +70,14 @@ def build_runtime_config(
                     "enable": False,
                 },
             }
-        },
-        "proxy-groups": [
+        }
+        cfg["proxy-groups"] = [
             {
                 "name": "PROXY",
                 "type": "select",
                 "use": ["sub"],
             }
-        ],
-        "rules": list(PRIVATE_DIRECT_RULES),
-    }
+        ]
+
+    cfg["rules"] = list(PRIVATE_DIRECT_RULES)
     return yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False, default_flow_style=False)

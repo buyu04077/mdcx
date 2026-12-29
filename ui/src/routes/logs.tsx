@@ -239,7 +239,7 @@ function LogsComponent() {
   return (
     <Paper
       sx={{
-        height: "calc(100dvh - 104px - env(safe-area-inset-top) - env(safe-area-inset-bottom))",
+        height: "calc(100dvh - 96px - env(safe-area-inset-bottom))",
         minHeight: 420,
         borderRadius: "20px",
         display: "flex",

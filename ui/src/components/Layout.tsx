@@ -74,8 +74,8 @@ export default function Layout({ children }: { children: ReactNode }) {
           maxWidth: 760,
           mx: "auto",
           px: { xs: 1.75, sm: 2.5 },
-          pt: "calc(14px + env(safe-area-inset-top))",
-          pb: `calc(${BOTTOM_NAV_HEIGHT + 24}px + env(safe-area-inset-bottom))`,
+          pt: 1.25,
+          pb: `calc(${BOTTOM_NAV_HEIGHT + 22}px + env(safe-area-inset-bottom))`,
         }}
       >
         {children}
