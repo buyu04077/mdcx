@@ -533,3 +533,65 @@ export async function apiClearHistory(): Promise<{ message: string }> {
   });
   return data;
 }
+
+// ==================== 配置导入与导出（旧 Docker 迁移 / 完整备份） ====================
+
+export interface ConfigExportResponse {
+  filename: string;
+  content_text: string;
+  summary: {
+    profile_name: string;
+    mode: "config" | "bundle";
+    webdav_count: number;
+    has_vpn: boolean;
+  };
+}
+
+export interface ConfigImportPayload {
+  content: string;
+  filename?: string;
+  target_mode: "overwrite" | "new_profile";
+  profile_name?: string;
+  keep_local_paths: boolean;
+  clear_external_proxy: boolean;
+  import_webdav: boolean;
+  import_vpn: boolean;
+}
+
+export interface ConfigImportResponse {
+  detected_format: "config_json" | "config_ini" | "bundle";
+  active_profile: string;
+  kept_local_paths: boolean;
+  cleared_external_proxy: boolean;
+  webdav_imported: number;
+  vpn_restored: boolean;
+  warnings: string[];
+  message: string;
+}
+
+export async function apiExportConfig(params: {
+  mode: "config" | "bundle";
+  include_webdav?: boolean;
+  include_vpn?: boolean;
+}): Promise<ConfigExportResponse> {
+  const { data } = await client.get<Ok<ConfigExportResponse>, unknown, true>({
+    url: "/api/v1/config/export",
+    query: params,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiImportConfig(body: ConfigImportPayload): Promise<ConfigImportResponse> {
+  const { data } = await client.post<Ok<ConfigImportResponse>, unknown, true>({
+    url: "/api/v1/config/import",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

@@ -38,16 +38,19 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { Config } from "@/client/types.gen";
+import { ConfigTransferDialog } from "@/components/ConfigTransferDialog";
 import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
 import { fields } from "@/components/form";
 import {
   ChevronRightIcon,
   CloseIcon,
+  DownloadIcon,
   InfoCircleIcon,
   PlusIcon,
   RefreshIcon,
   SearchIcon,
   TrashIcon,
+  UploadIcon,
   WrenchIcon,
 } from "@/components/ObsidianIcons";
 import { SchedulerCard } from "@/components/SchedulerCard";
@@ -320,6 +323,8 @@ function SettingsComponent() {
   const [isDirty, setIsDirty] = useState(false);
   const [newProfileOpen, setNewProfileOpen] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferTab, setTransferTab] = useState<"import" | "export">("import");
 
   useEffect(() => {
     if (configQ.data) {
@@ -614,6 +619,30 @@ function SettingsComponent() {
           >
             新建方案
           </Button>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<UploadIcon sx={{ fontSize: 13 }} />}
+            onClick={() => {
+              setTransferTab("import");
+              setTransferOpen(true);
+            }}
+            sx={{ borderRadius: 999 }}
+          >
+            导入
+          </Button>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<DownloadIcon sx={{ fontSize: 13 }} />}
+            onClick={() => {
+              setTransferTab("export");
+              setTransferOpen(true);
+            }}
+            sx={{ borderRadius: 999 }}
+          >
+            导出
+          </Button>
           {deletableProfiles.length > 0 && (
             <Tooltip title={`删除非激活方案: ${deletableProfiles[0]}.json`}>
               <Button
@@ -830,7 +859,7 @@ function SettingsComponent() {
                 关于 MDCx
               </Typography>
               <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
-                飞牛原生浅色 Bento · 版本 2.2.1 与开源许可
+                飞牛原生浅色 Bento · 版本 2.2.2 与开源许可
               </Typography>
             </Box>
           </Box>
@@ -886,6 +915,22 @@ function SettingsComponent() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      {/* Import / Export Config Transfer Dialog */}
+      <ConfigTransferDialog
+        open={transferOpen}
+        initialTab={transferTab}
+        currentProfile={currentProfile}
+        onClose={() => setTransferOpen(false)}
+        onImported={async () => {
+          setIsDirty(false);
+          await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+          await queryClient.invalidateQueries({ queryKey: ["configList"] });
+          await queryClient.invalidateQueries({ queryKey: ["storageRoots"] });
+          await queryClient.invalidateQueries({ queryKey: ["schedulerStatus"] });
+          await queryClient.invalidateQueries({ queryKey: ["vpnStatus"] });
+        }}
+      />
     </Box>
   );
 }

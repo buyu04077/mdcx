@@ -798,6 +798,105 @@ class VpnManager:
             signal.show_net_info("🗑️ 已清除内置代理订阅并恢复直连。")
         return await self.get_status_payload()
 
+    def export_bundle_snapshot(self) -> dict[str, Any] | None:
+        """导出内置 VPN 迁移快照（包含订阅链接、选定节点与清洗后的 provider 节点表，用于换机/备份恢复）。"""
+        st = self.get_state()
+        has_provider = self.provider_file.is_file()
+        if not st.subscription_url and not has_provider and not st.nodes_meta:
+            return None
+        provider_text = ""
+        if has_provider:
+            try:
+                provider_text = self.provider_file.read_text(encoding="utf-8")
+            except Exception:
+                provider_text = ""
+        return {
+            "enabled": st.enabled,
+            "subscription_url": st.subscription_url,
+            "subscription_name": st.subscription_name,
+            "selected_node": st.selected_node,
+            "format": st.format,
+            "nodes_meta": st.nodes_meta,
+            "userinfo": st.userinfo,
+            "updated_at": st.updated_at,
+            "provider_text": provider_text,
+        }
+
+    async def restore_bundle_snapshot(self, snap: dict[str, Any]) -> tuple[bool, str | None]:
+        """从迁移包恢复内置 VPN 订阅与节点；若离线 provider_text 存在则直接落盘无需外网重拉。"""
+        if not isinstance(snap, dict):
+            return False, None
+
+        provider_text = str(snap.get("provider_text") or "").strip()
+        sub_url = str(snap.get("subscription_url") or "").strip()
+        want_enabled = bool(snap.get("enabled", False))
+        target_node = str(snap.get("selected_node") or "").strip()
+
+        if not provider_text and not sub_url:
+            return False, None
+
+        if provider_text:
+            from .subscription import parse_subscription_content
+
+            parsed = parse_subscription_content(
+                provider_text,
+                fallback_name=str(snap.get("subscription_name") or "备份导入订阅"),
+            )
+            async with self._lock:
+                await self._stop_core_locked()
+                self.vpn_dir.mkdir(parents=True, exist_ok=True)
+                tmp_provider = self.provider_file.with_suffix(".yaml.tmp")
+                tmp_provider.write_text(parsed.provider_text, encoding="utf-8")
+                os.replace(tmp_provider, self.provider_file)
+
+                st = self.get_state()
+                st.subscription_url = sub_url
+                st.subscription_name = str(snap.get("subscription_name") or parsed.subscription_name or "备份导入订阅")
+                st.format = parsed.format
+                st.nodes_meta = [n.to_dict() for n in parsed.nodes]
+                st.userinfo = snap.get("userinfo") if isinstance(snap.get("userinfo"), dict) else None
+                st.updated_at = str(snap.get("updated_at") or datetime.now().isoformat(timespec="seconds"))
+                st.last_error = ""
+                valid_names = [n.name for n in parsed.nodes if not n.is_info]
+                all_names = {n.name for n in parsed.nodes}
+                if target_node and target_node in all_names:
+                    st.selected_node = target_node
+                else:
+                    st.selected_node = valid_names[0] if valid_names else (parsed.nodes[0].name if parsed.nodes else "")
+                self._delays.clear()
+
+                if want_enabled and self.core_installed:
+                    st.enabled = True
+                    self._save_state()
+                    try:
+                        await self._start_core_locked()
+                        await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
+                        refresh_runtime_clients()
+                    except Exception as exc:
+                        await self._stop_core_locked()
+                        st.enabled = False
+                        st.last_error = str(exc)
+                        self._save_state()
+                        refresh_runtime_clients()
+                        return True, f"VPN 订阅已导入，但自动开启失败：{exc}"
+                else:
+                    st.enabled = False
+                    self._save_state()
+                    refresh_runtime_clients()
+            return True, None
+
+        # 仅有订阅链接时尝试在线拉取
+        try:
+            await self.import_subscription(sub_url, auto_enable=want_enabled, auto_select_fastest=False)
+            if target_node and self.is_running:
+                try:
+                    await self.select_node(target_node)
+                except Exception:
+                    pass
+            return True, None
+        except Exception as exc:
+            return False, f"VPN 订阅链接在线恢复失败（主配置已导入成功）：{exc}"
+
     async def get_status_payload(self) -> dict[str, Any]:
         st = self.get_state()
         meta_by_name = {str(m.get("name")): m for m in st.nodes_meta if isinstance(m, dict) and m.get("name")}
