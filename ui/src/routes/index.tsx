@@ -35,6 +35,7 @@ import { getCurrentConfigOptions } from "@/client/@tanstack/react-query.gen";
 import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
+import { LibraryAuditDialog } from "@/components/LibraryAuditDialog";
 import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
 import {
   ChevronRightIcon,
@@ -126,6 +127,7 @@ function WorkbenchPage() {
   const [failedItems, setFailedItems] = useState<{ path: string; reason: string }[]>([]);
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
+  const [auditDialogOpen, setAuditDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -706,6 +708,18 @@ function WorkbenchPage() {
           )}
           <Chip
             size="small"
+            onClick={() => setAuditDialogOpen(true)}
+            label="媒体库体检 · 洗版"
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              fontWeight: 700,
+              bgcolor: tokens.active,
+              color: tokens.accent,
+            }}
+          />
+          <Chip
+            size="small"
             onClick={() => setHistoryDialogOpen(true)}
             label={`历史 ${historyRunsCount} 批`}
             sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
@@ -1122,6 +1136,15 @@ function WorkbenchPage() {
         open={previewDialogOpen}
         onClose={() => setPreviewDialogOpen(false)}
         onStarted={() => {
+          setRunning(true);
+          statusQ.refetch();
+        }}
+      />
+
+      <LibraryAuditDialog
+        open={auditDialogOpen}
+        onClose={() => setAuditDialogOpen(false)}
+        onRescrapeStarted={() => {
           setRunning(true);
           statusQ.refetch();
         }}

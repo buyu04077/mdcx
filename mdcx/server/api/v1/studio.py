@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
+from lxml import etree
 from pydantic import BaseModel, Field
 
 from mdcx.base.number import remove_escape_string
@@ -458,3 +460,481 @@ async def execute_preview_scrape(body: ExecutePreviewRequest):
         "count": len(resolved_targets),
         "mode": mode_used,
     }
+
+
+# ==================== Phase 3: 媒体库体检与洗版中心 ====================
+
+_POSTER_NAMES = frozenset({"poster.jpg", "poster.png", "poster.webp", "folder.jpg", "folder.png"})
+_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_ORPHAN_EXTS = frozenset({".nfo", ".jpg", ".jpeg", ".png", ".webp", ".srt", ".ass", ".ssa", ".vtt", ".bif", ".txt"})
+
+
+class LibraryAuditRequest(BaseModel):
+    target_dir: str = Field(default="", description="待体检目录（留空默认扫描当前整理成功目录）")
+
+
+class AuditCopyItem(BaseModel):
+    path: str
+    name: str
+    rel_dir: str
+    size_bytes: int
+    size_mb: float
+    resolution_hint: str = ""
+    has_sub: bool = False
+    mosaic_hint: str = ""
+    has_nfo: bool = False
+    has_poster: bool = False
+    quality_score: int = 0
+    recommended_keep: bool = False
+
+
+class AuditDuplicateGroup(BaseModel):
+    number: str
+    count: int
+    reclaimable_mb: float
+    copies: list[AuditCopyItem]
+
+
+class AuditMissingItem(BaseModel):
+    path: str
+    name: str
+    rel_dir: str
+    number: str
+    size_mb: float
+    issues: list[str]
+
+
+class AuditOrphanItem(BaseModel):
+    path: str
+    name: str
+    kind: Literal["empty_dir", "orphan_file"]
+    size_mb: float = 0.0
+    reason: str
+
+
+class LibraryAuditResponse(BaseModel):
+    target_dir: str
+    total_videos: int
+    duplicate_groups: list[AuditDuplicateGroup]
+    total_duplicate_files: int
+    reclaimable_mb: float
+    missing_items: list[AuditMissingItem]
+    orphan_items: list[AuditOrphanItem]
+
+
+class LibraryDeleteRequest(BaseModel):
+    paths: list[str] = Field(..., min_length=1, description="人工确认待删除的文件或空目录路径")
+    delete_sidecars: bool = Field(
+        default=True,
+        description="删除视频副本时同步清理同名 .nfo / 海报 / 字幕，并在目录变空时移除该影片空目录",
+    )
+
+
+class BatchRescrapeRequest(BaseModel):
+    items: list[ExecutePreviewItem] = Field(..., min_length=1, description="待原位补刮的视频列表")
+
+
+def _score_copy(
+    *,
+    size_bytes: int,
+    resolution_hint: str,
+    has_sub: bool,
+    mosaic_hint: str,
+    has_nfo: bool,
+    has_poster: bool,
+) -> int:
+    score = 0
+    if resolution_hint == "4K":
+        score += 400
+    elif resolution_hint == "1080P":
+        score += 220
+    elif resolution_hint == "720P":
+        score += 100
+    if has_sub:
+        score += 180
+    if mosaic_hint:
+        score += 90
+    if has_nfo:
+        score += 30
+    if has_poster:
+        score += 20
+    # 体积作为细粒度区分（每 GB 加 15 分，上限 150 分）
+    score += min(150, int((size_bytes / (1024 * 1024 * 1024)) * 15))
+    return score
+
+
+def _check_sidecars_in_dir(stem: str, sibling_names: set[str]) -> tuple[bool, bool]:
+    low_sibs = {s.lower() for s in sibling_names}
+    low_stem = stem.lower()
+    has_nfo = f"{low_stem}.nfo" in low_sibs or any(s.endswith(".nfo") for s in low_sibs)
+    has_poster = (
+        any(p in low_sibs for p in _POSTER_NAMES)
+        or any(f"{low_stem}-poster{ext}" in low_sibs for ext in _IMAGE_EXTS)
+        or any(f"{low_stem}-thumb{ext}" in low_sibs for ext in _IMAGE_EXTS)
+        or any(s.endswith("-poster.jpg") or s.endswith("-poster.png") for s in low_sibs)
+    )
+    return has_nfo, has_poster
+
+
+def _inspect_local_nfo_issues(video_path: Path) -> list[str]:
+    issues: list[str] = []
+    nfo_path = video_path.with_suffix(".nfo")
+    if not nfo_path.is_file():
+        return issues
+    try:
+        tree = etree.parse(str(nfo_path))
+        root = tree.getroot()
+        title = (root.findtext("title") or "").strip()
+        actors = [a.findtext("name") or "" for a in root.findall("actor")]
+        has_actor = any(a.strip() for a in actors)
+        if not title:
+            issues.append("NFO 缺少标题")
+        if not has_actor:
+            issues.append("NFO 缺少演员信息")
+    except Exception:
+        issues.append("NFO 文件损坏或无法解析")
+    return issues
+
+
+def _resolve_audit_target(raw_target: str) -> tuple[str, bool]:
+    """解析体检目标目录（返回规范路径/URI 以及是否为 WebDAV）。"""
+    cleaned = (raw_target or "").strip()
+    media_paths = manager.config.get_media_paths()
+    if not cleaned:
+        cleaned = (manager.config.success_output_folder or "").strip()
+    if not cleaned:
+        cleaned = media_paths[0] if media_paths else "./media"
+
+    if is_webdav_uri(cleaned):
+        return str(normalize_webdav_uri(cleaned)), True
+
+    if any(is_webdav_uri(p) for p in media_paths) and not Path(cleaned).is_absolute():
+        first_wd = next(p for p in media_paths if is_webdav_uri(p))
+        setting = resolve_remote_movie_paths(first_wd)
+        return format_webdav_uri(setting.profile_id, setting.success_folder), True
+
+    p = Path(cleaned)
+    if not p.is_absolute():
+        p = get_movie_path_setting().success_folder if cleaned == manager.config.success_output_folder else Path(manager.data_folder) / p
+    resolved = p.resolve(strict=False)
+    allowed_dirs = [d.resolve(strict=False) for d in get_allowed_media_dirs()]
+    if allowed_dirs and not any(resolved == root or resolved.is_relative_to(root) for root in allowed_dirs):
+        raise HTTPException(status_code=403, detail=f"禁止体检非允许目录：{cleaned}")
+    return resolved.as_posix(), False
+
+
+@router.post("/library-audit", summary="媒体库手动体检（洗版查重、缺损元数据、孤儿残留）", operation_id="auditLibrary")
+async def audit_library(body: LibraryAuditRequest | None = None) -> LibraryAuditResponse:
+    """手动触发扫描整理库（本地或 WebDAV），输出重复洗版组、缺损条目与孤儿残留，纯只读不删文件。"""
+    manager.load()
+    target_str, is_wd = _resolve_audit_target(body.target_dir if body else "")
+    exts = _video_exts_lower()
+
+    videos: list[ScannedVideoEntry] = []
+    siblings_by_dir: dict[str, set[str]] = {}
+    orphan_items: list[AuditOrphanItem] = []
+
+    if is_wd:
+        profile_id, root_posix = parse_webdav_uri(target_str)
+        try:
+            async with webdav_registry.create_client(profile_id) as wd:
+                async for cur_dir, dirs, files in wd.walk(root_posix):
+                    sib_set = {f.name for f in files}
+                    dir_key = format_webdav_uri(profile_id, cur_dir)
+                    siblings_by_dir[dir_key] = sib_set
+                    dir_videos = [f for f in files if PurePosixPath(f.name).suffix.lower() in exts]
+                    try:
+                        rel_dir = cur_dir.relative_to(root_posix).as_posix()
+                    except ValueError:
+                        rel_dir = "."
+
+                    if cur_dir != root_posix and not dirs and not files and len(orphan_items) < 300:
+                        orphan_items.append(
+                            AuditOrphanItem(
+                                path=dir_key,
+                                name=cur_dir.name,
+                                kind="empty_dir",
+                                reason="空目录（无视频与子目录）",
+                            )
+                        )
+                    elif cur_dir != root_posix and not dirs and not dir_videos and files:
+                        for f in files:
+                            if PurePosixPath(f.name).suffix.lower() in _ORPHAN_EXTS and len(orphan_items) < 300:
+                                orphan_items.append(
+                                    AuditOrphanItem(
+                                        path=format_webdav_uri(profile_id, f.path),
+                                        name=f.name,
+                                        kind="orphan_file",
+                                        size_mb=round((f.size or 0) / (1024 * 1024), 2),
+                                        reason=f"所在目录 ({rel_dir}) 已无视频文件",
+                                    )
+                                )
+
+                    for f in dir_videos:
+                        videos.append(
+                            ScannedVideoEntry(
+                                path=format_webdav_uri(profile_id, f.path),
+                                name=f.name,
+                                rel_dir=rel_dir,
+                                size_bytes=int(f.size or 0),
+                                is_webdav=True,
+                            )
+                        )
+                        if len(videos) >= 6000:
+                            break
+                    if len(videos) >= 6000:
+                        break
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"扫描 WebDAV 媒体库失败：{exc}") from exc
+    else:
+        root_path = Path(target_str)
+        if not root_path.is_dir():
+            return LibraryAuditResponse(
+                target_dir=target_str,
+                total_videos=0,
+                duplicate_groups=[],
+                total_duplicate_files=0,
+                reclaimable_mb=0.0,
+                missing_items=[],
+                orphan_items=[],
+            )
+        for cur_str, dirnames, filenames in os.walk(root_path):
+            cur = Path(cur_str)
+            dirnames[:] = [
+                dn
+                for dn in dirnames
+                if not dn.startswith(".") and dn not in ("extrafanart", "extrafanart_copy", "extras", "backdrops")
+            ]
+            sib_set = set(filenames)
+            siblings_by_dir[cur.as_posix()] = sib_set
+            try:
+                rel_dir = cur.relative_to(root_path).as_posix()
+            except ValueError:
+                rel_dir = "."
+
+            dir_videos = [fn for fn in sorted(filenames) if Path(fn).suffix.lower() in exts]
+            if cur != root_path and not dirnames and not filenames and len(orphan_items) < 300:
+                orphan_items.append(
+                    AuditOrphanItem(
+                        path=cur.as_posix(),
+                        name=cur.name,
+                        kind="empty_dir",
+                        reason="空目录（无视频与子目录）",
+                    )
+                )
+            elif cur != root_path and not dirnames and not dir_videos and filenames:
+                for fn in sorted(filenames):
+                    if Path(fn).suffix.lower() in _ORPHAN_EXTS and len(orphan_items) < 300:
+                        fp = cur / fn
+                        try:
+                            sz = fp.stat().st_size
+                        except OSError:
+                            sz = 0
+                        orphan_items.append(
+                            AuditOrphanItem(
+                                path=fp.as_posix(),
+                                name=fn,
+                                kind="orphan_file",
+                                size_mb=round(sz / (1024 * 1024), 2),
+                                reason=f"所在目录 ({rel_dir}) 已无视频文件",
+                            )
+                        )
+
+            for fn in dir_videos:
+                fp = cur / fn
+                try:
+                    sz = fp.stat().st_size
+                except OSError:
+                    sz = 0
+                videos.append(
+                    ScannedVideoEntry(
+                        path=fp.as_posix(),
+                        name=fn,
+                        rel_dir=rel_dir,
+                        size_bytes=sz,
+                        is_webdav=False,
+                    )
+                )
+                if len(videos) >= 6000:
+                    break
+            if len(videos) >= 6000:
+                break
+
+    # 按番号分组查重 + 缺损检查
+    groups_map: dict[str, list[AuditCopyItem]] = defaultdict(list)
+    missing_items: list[AuditMissingItem] = []
+
+    for v in videos:
+        parent_key = v.path.rsplit("/", 1)[0] if "/" in v.path else ""
+        sibs = siblings_by_dir.get(parent_key, set())
+        num, has_sub, mosaic_hint, res_hint = parse_video_hints(v.path, v.name, sibs)
+        has_nfo, has_poster = _check_sidecars_in_dir(Path(v.name).stem, sibs)
+        score = _score_copy(
+            size_bytes=v.size_bytes,
+            resolution_hint=res_hint,
+            has_sub=has_sub,
+            mosaic_hint=mosaic_hint,
+            has_nfo=has_nfo,
+            has_poster=has_poster,
+        )
+        copy_item = AuditCopyItem(
+            path=v.path,
+            name=v.name,
+            rel_dir=v.rel_dir,
+            size_bytes=v.size_bytes,
+            size_mb=round(v.size_bytes / (1024 * 1024), 1),
+            resolution_hint=res_hint,
+            has_sub=has_sub,
+            mosaic_hint=mosaic_hint,
+            has_nfo=has_nfo,
+            has_poster=has_poster,
+            quality_score=score,
+        )
+        num_key = normalize_number_key(num)
+        if num_key:
+            groups_map[num_key].append(copy_item)
+
+        issues: list[str] = []
+        if not has_nfo:
+            issues.append("缺少 NFO")
+        elif not v.is_webdav:
+            issues.extend(_inspect_local_nfo_issues(Path(v.path)))
+        if not has_poster:
+            issues.append("缺少海报封面")
+        if issues and len(missing_items) < 400:
+            missing_items.append(
+                AuditMissingItem(
+                    path=v.path,
+                    name=v.name,
+                    rel_dir=v.rel_dir,
+                    number=num,
+                    size_mb=copy_item.size_mb,
+                    issues=issues,
+                )
+            )
+
+    duplicate_groups: list[AuditDuplicateGroup] = []
+    total_dup_files = 0
+    total_reclaimable_mb = 0.0
+
+    for num_key, copies in groups_map.items():
+        if len(copies) < 2:
+            continue
+        copies.sort(key=lambda c: (c.quality_score, c.size_bytes), reverse=True)
+        copies[0].recommended_keep = True
+        reclaim_mb = round(sum(c.size_mb for c in copies[1:]), 1)
+        total_dup_files += len(copies)
+        total_reclaimable_mb += reclaim_mb
+        duplicate_groups.append(
+            AuditDuplicateGroup(
+                number=num_key,
+                count=len(copies),
+                reclaimable_mb=reclaim_mb,
+                copies=copies,
+            )
+        )
+
+    duplicate_groups.sort(key=lambda g: g.reclaimable_mb, reverse=True)
+
+    return LibraryAuditResponse(
+        target_dir=target_str,
+        total_videos=len(videos),
+        duplicate_groups=duplicate_groups[:200],
+        total_duplicate_files=total_dup_files,
+        reclaimable_mb=round(total_reclaimable_mb, 1),
+        missing_items=missing_items,
+        orphan_items=orphan_items,
+    )
+
+
+@router.post("/library-delete", summary="安全删除人工确认的重复旧版或孤儿残留", operation_id="deleteLibraryItems")
+async def delete_library_items(body: LibraryDeleteRequest):
+    """严格经由安全路径校验后执行删除；删除视频副本时可选连带清理同名 NFO/封面与变空的影片子目录。"""
+    allowed_dirs = get_allowed_media_dirs()
+    video_exts = _video_exts_lower()
+    deleted_count = 0
+    freed_bytes = 0
+    errors: list[str] = []
+
+    for raw in body.paths:
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        if is_webdav_uri(cleaned):
+            try:
+                pid, rpath = parse_webdav_uri(cleaned)
+                async with webdav_registry.create_client(pid) as wd:
+                    st = await wd.stat(rpath)
+                    if st is None:
+                        continue
+                    freed_bytes += int(st.size or 0)
+                    await wd.delete(rpath)
+                    deleted_count += 1
+                    if body.delete_sidecars and not st.is_dir and rpath.suffix.lower() in video_exts:
+                        stem_low = rpath.stem.lower()
+                        parent_entries = await wd.list_dir(rpath.parent)
+                        remaining_videos = [
+                            e for e in parent_entries if not e.is_dir and PurePosixPath(e.name).suffix.lower() in video_exts
+                        ]
+                        for e in parent_entries:
+                            if e.is_dir:
+                                continue
+                            if e.name.lower().startswith(stem_low) and PurePosixPath(e.name).suffix.lower() in _ORPHAN_EXTS:
+                                await wd.delete(e.path)
+                        if not remaining_videos:
+                            after = await wd.list_dir(rpath.parent)
+                            if not after:
+                                await wd.delete(rpath.parent)
+            except Exception as exc:
+                errors.append(f"{cleaned}: {exc}")
+            continue
+
+        p = Path(cleaned)
+        check_path_access(p, *allowed_dirs)
+        if not p.exists():
+            continue
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+                deleted_count += 1
+            else:
+                sz = p.stat().st_size
+                parent_dir = p.parent
+                stem_low = p.stem.lower()
+                is_vid = p.suffix.lower() in video_exts
+                p.unlink()
+                freed_bytes += sz
+                deleted_count += 1
+
+                if body.delete_sidecars and is_vid and parent_dir.is_dir():
+                    for sib in list(parent_dir.iterdir()):
+                        if sib.is_file() and sib.name.lower().startswith(stem_low) and sib.suffix.lower() in _ORPHAN_EXTS:
+                            try:
+                                freed_bytes += sib.stat().st_size
+                                sib.unlink()
+                            except OSError:
+                                pass
+                    # 若父目录变空且本身不是安全根目录，顺手清理空目录
+                    resolved_parent = parent_dir.resolve(strict=False)
+                    allowed_roots = {d.resolve(strict=False) for d in allowed_dirs}
+                    if resolved_parent not in allowed_roots and not any(parent_dir.iterdir()):
+                        try:
+                            parent_dir.rmdir()
+                        except OSError:
+                            pass
+        except Exception as exc:
+            errors.append(f"{cleaned}: {exc}")
+
+    freed_mb = round(freed_bytes / (1024 * 1024), 1)
+    return {
+        "deleted": deleted_count,
+        "freed_mb": freed_mb,
+        "errors": errors,
+        "message": f"已安全清理 {deleted_count} 项，释放约 {freed_mb} MB 空间",
+    }
+
+
+@router.post("/batch-rescrape", summary="对选中的缺损影片执行精准补刮", operation_id="batchRescrapeLibrary")
+async def batch_rescrape_library(body: BatchRescrapeRequest):
+    """复用于体检缺损列表的批量精准补刮（严格仅处理用户勾选条目）。"""
+    return await execute_preview_scrape(ExecutePreviewRequest(items=body.items))

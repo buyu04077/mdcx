@@ -123,3 +123,75 @@ def test_execute_preview_injects_manual_number_override(preview_client):
         assert mock_start.call_count == 0
         assert Flags.again_dic[f1] == ("SSIS-999", "", "")
         Flags.again_dic.clear()
+
+
+def test_library_audit_detects_duplicates_missing_and_orphans_and_deletes_safely(preview_client):
+    """媒体库体检：识别同番号 4K+中字 vs 1080P 洗版推荐、缺 NFO/缺海报、空目录与孤儿文件，并安全清理旧版与伴随文件。"""
+    client, headers, _, succ_dir = preview_client
+
+    # 1. 同番号 SSIS-001 两份副本：A=1080P(2MB) 无字幕，B=4K(4MB) 中字 + NFO + 海报
+    dir_old = succ_dir / "old" / "SSIS-001"
+    dir_old.mkdir(parents=True)
+    old_vid = dir_old / "SSIS-001-1080P.mp4"
+    old_vid.write_bytes(b"a" * (2 * 1024 * 1024))
+    old_nfo = dir_old / "SSIS-001-1080P.nfo"
+    old_nfo.write_text("<movie><title>Old</title><actor><name>A</name></actor></movie>", encoding="utf-8")
+
+    dir_new = succ_dir / "三上悠亜" / "SSIS-001"
+    dir_new.mkdir(parents=True)
+    new_vid = dir_new / "SSIS-001-4K-C.mkv"
+    new_vid.write_bytes(b"b" * (4 * 1024 * 1024))
+    (dir_new / "SSIS-001-4K-C.nfo").write_text(
+        "<movie><title>New</title><actor><name>三上悠亜</name></actor></movie>", encoding="utf-8"
+    )
+    (dir_new / "poster.jpg").write_bytes(b"jpg")
+
+    # 2. 缺 NFO 与海报的影片
+    dir_miss = succ_dir / "miss" / "IPX-777"
+    dir_miss.mkdir(parents=True)
+    (dir_miss / "IPX-777.mp4").write_bytes(b"c" * (2 * 1024 * 1024))
+
+    # 3. 孤儿 NFO 目录 + 空目录
+    dir_orphan = succ_dir / "orphan_dir"
+    dir_orphan.mkdir(parents=True)
+    orphan_nfo = dir_orphan / "GONE-001.nfo"
+    orphan_nfo.write_text("<movie/>", encoding="utf-8")
+
+    dir_empty = succ_dir / "empty_dir"
+    dir_empty.mkdir(parents=True)
+
+    r_audit = client.post("/api/v1/studio/library-audit", headers=headers, json={})
+    assert r_audit.status_code == 200, r_audit.text
+    rep = r_audit.json()
+    assert rep["total_videos"] == 3
+    assert len(rep["duplicate_groups"]) == 1
+
+    grp = rep["duplicate_groups"][0]
+    assert grp["number"] == "SSIS-001"
+    assert grp["copies"][0]["name"] == "SSIS-001-4K-C.mkv"
+    assert grp["copies"][0]["recommended_keep"] is True
+    assert grp["copies"][1]["name"] == "SSIS-001-1080P.mp4"
+    assert grp["copies"][1]["recommended_keep"] is False
+
+    miss_nums = {m["number"]: m["issues"] for m in rep["missing_items"]}
+    assert "IPX-777" in miss_nums
+    assert "缺少 NFO" in miss_nums["IPX-777"]
+    assert "缺少海报封面" in miss_nums["IPX-777"]
+
+    orphan_names = {o["name"]: o["kind"] for o in rep["orphan_items"]}
+    assert orphan_names["empty_dir"] == "empty_dir"
+    assert orphan_names["GONE-001.nfo"] == "orphan_file"
+
+    # 执行人工确认删除旧版（连带清理旧 NFO 和变空父目录）
+    r_del = client.post(
+        "/api/v1/studio/library-delete",
+        headers=headers,
+        json={"paths": [old_vid.as_posix(), dir_empty.as_posix()], "delete_sidecars": True},
+    )
+    assert r_del.status_code == 200, r_del.text
+    assert r_del.json()["deleted"] == 2
+    assert not old_vid.exists()
+    assert not old_nfo.exists()
+    assert not dir_old.exists()
+    assert not dir_empty.exists()
+    assert new_vid.exists()  # 推荐保留的新版完好无损

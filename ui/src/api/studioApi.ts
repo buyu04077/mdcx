@@ -678,3 +678,99 @@ export async function apiExecutePreviewScrape(
   });
   return data;
 }
+
+// ==================== 阶段 3: 媒体库体检与洗版中心 ====================
+
+export interface AuditCopyItem {
+  path: string;
+  name: string;
+  rel_dir: string;
+  size_bytes: number;
+  size_mb: number;
+  resolution_hint: string;
+  has_sub: boolean;
+  mosaic_hint: string;
+  has_nfo: boolean;
+  has_poster: boolean;
+  quality_score: number;
+  recommended_keep: boolean;
+}
+
+export interface AuditDuplicateGroup {
+  number: string;
+  count: number;
+  reclaimable_mb: number;
+  copies: AuditCopyItem[];
+}
+
+export interface AuditMissingItem {
+  path: string;
+  name: string;
+  rel_dir: string;
+  number: string;
+  size_mb: number;
+  issues: string[];
+}
+
+export interface AuditOrphanItem {
+  path: string;
+  name: string;
+  kind: "empty_dir" | "orphan_file";
+  size_mb: number;
+  reason: string;
+}
+
+export interface LibraryAuditResponse {
+  target_dir: string;
+  total_videos: number;
+  duplicate_groups: AuditDuplicateGroup[];
+  total_duplicate_files: number;
+  reclaimable_mb: number;
+  missing_items: AuditMissingItem[];
+  orphan_items: AuditOrphanItem[];
+}
+
+export async function apiAuditLibrary(target_dir = ""): Promise<LibraryAuditResponse> {
+  const { data } = await client.post<Ok<LibraryAuditResponse>, unknown, true>({
+    url: "/api/v1/studio/library-audit",
+    body: { target_dir },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiDeleteLibraryItems(
+  paths: string[],
+  delete_sidecars = true,
+): Promise<{ deleted: number; freed_mb: number; errors: string[]; message: string }> {
+  const { data } = await client.post<
+    Ok<{ deleted: number; freed_mb: number; errors: string[]; message: string }>,
+    unknown,
+    true
+  >({
+    url: "/api/v1/studio/library-delete",
+    body: { paths, delete_sidecars },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiBatchRescrapeLibrary(
+  items: { path: string; number: string; original_number: string }[],
+): Promise<{ message: string; count: number; mode: string }> {
+  const { data } = await client.post<Ok<{ message: string; count: number; mode: string }>, unknown, true>({
+    url: "/api/v1/studio/batch-rescrape",
+    body: { items },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
