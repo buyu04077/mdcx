@@ -35,8 +35,8 @@ async def get_config() -> Config:
 
 @router.put("/", operation_id="updateConfig", summary="更新配置")
 async def update_config(new_config: Config) -> Config:
-    from mdcx.config.computed import Computed
     from mdcx.server.scheduler import scrape_scheduler
+    from mdcx.vpn.manager import refresh_runtime_clients
 
     from .files import _validate_scrape_dir_relations
 
@@ -48,7 +48,7 @@ async def update_config(new_config: Config) -> Config:
     if proxy_raw and not any(proxy_raw.startswith(s) for s in ("http://", "https://", "socks5://", "socks5h://")):
         new_config.proxy = f"http://{proxy_raw}"
     manager.config = new_config
-    manager.computed = Computed(new_config)
+    refresh_runtime_clients()
     manager.save()
     scrape_scheduler.notify_config_changed()
     return manager.config

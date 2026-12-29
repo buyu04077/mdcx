@@ -1,0 +1,20 @@
+{
+  "docker-project": {
+    "projects": [
+      {
+        "name": "mdcx",
+        "path": "docker"
+      }
+    ]
+  },
+  "data-share": {
+    "shares": [
+      {
+        "name": "mdcx"
+      },
+      {
+        "name": "mdcx/data"
+      }
+    ]
+  }
+}

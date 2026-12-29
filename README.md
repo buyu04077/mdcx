@@ -6,7 +6,7 @@
 ![Docker](https://img.shields.io/badge/Docker-linux%2Famd64-2496ED?style=flat&logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-GPLv3-blue?style=flat)
 
-基于 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 重构的 **纯 WebUI + Docker / NAS 容器化版本**（重点适配 **飞牛 fnOS** 及各类 x86_64 NAS / Linux 服务器）。移除了旧版桌面 GUI 依赖，采用 FastAPI 后端 + React 19 现代化前端单容器打包，支持 **本地磁盘卷直挂 `/media`** 与 **原生 WebDAV** 双模高效刮削整理。
+基于 [sqzw-x/mdcx](https://github.com/sqzw-x/mdcx) 重构的 **纯 WebUI + 内置私有代理 + 飞牛 fnOS 原生应用 (`.fpk`) / Docker 容器化版本**（重点适配 **飞牛 fnOS** 及各类 x86_64 NAS / Linux 服务器）。移除了旧版桌面 GUI 依赖，采用 FastAPI 后端 + React 19 响应式前端（兼容桌面端与飞牛手机 App 竖屏）单容器打包，内置私有 `mihomo` 代理内核支持机场一键订阅导入，支持 **本地磁盘卷直挂 `/media`** 与 **原生 WebDAV** 双模高效刮削整理。
 
 ---
 
@@ -42,8 +42,8 @@
 
 ![工具箱界面](docs/screenshots/03-tool.png)
 
-### 7. 网络状态与连通性检测
-顶部直观展示当前代理、超时与重试参数，内置 66 个数据源测试地址与自定义域名测通，支持单点、核心组与全量并发检测。
+### 7. 代理与网络（内置私有 VPN 一键导入 · 66 站并发测通）
+单容器内置私有 `mihomo` 代理内核（强制仅监听 `127.0.0.1`，不对外开放任何代理端口），支持粘贴机场一键导入链接（Clash YAML / V2Ray Base64 / 节点 URI），可视化查看剩余流量、按地区筛选、并发测速与一键热切节点，外网全局走所选节点、局域网 Emby / WebDAV 自动直连；同时保留 66 个数据源测试地址与自定义域名测通。
 
 ![网络状态与连通性检测界面](docs/screenshots/05-network.png)
 
@@ -51,7 +51,9 @@
 
 ## ⚙️ 容器化与引擎核心加固
 
-- **单目录持久化（`MDCX_DATA_DIR=/data`）**：配置文件、方案指针、SQLite 历史库、WebDAV 配置与 `userdata/` 统一落盘到 `/data`，升级镜像或删除容器重建**零数据丢失**。
+- **单目录持久化（`MDCX_DATA_DIR=/data`）**：配置文件、方案指针、SQLite 历史库、WebDAV 配置、内置代理订阅（`vpn/`）与 `userdata/` 统一落盘到 `/data`，升级镜像或 `.fpk` 重装**零数据丢失**。
+- **内置私有代理（告别双容器）**：内嵌 `mihomo` 单二进制，强制 `bind-address: 127.0.0.1` + `allow-lan: false`，仅 MDCx 应用内部流量转发、绝不对外开放；一键导入订阅即可选节点生效。
+- **飞牛 fnOS 原生应用（`.fpk`）与手机端适配**：提供 `fnos/` 官方规范封装与 CI 自动打包（Actions Artifact `mdcx-fnos-fpk`），安装后直接出现在飞牛桌面与手机 App「全部应用」；全站前端针对手机竖屏自动切换为底部 5-Tab 导航与触控卡片视图。
 - **宿主机权限映射**：内置 `gosu` 支持 `PUID` / `PGID` / `UMASK`，启动时仅修正 `/data` 属主、绝不递归触碰海量 `/media` 媒体文件。
 - **高并发稳定性**：根治同番号并发失败死锁、间歇刮削 `0` 秒门控卡顿与单文件无限阻塞（内置单文件超时兜底）。
 - **无 Chrome 自动平滑降级**：精简容器内无 Chrome 时，`dmm` 等站点自动降级为 HTTP 请求，不再因缺浏览器直接崩溃。

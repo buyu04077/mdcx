@@ -14,7 +14,8 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import {
   apiCheckCookies,
@@ -24,9 +25,10 @@ import {
   type CookieCheckItem,
   type EmbyTestResponse,
 } from "@/api/studioApi";
+import { apiGetVpnStatus } from "@/api/vpnApi";
 import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
 import { NamingTemplateBuilder } from "@/components/NamingTemplateBuilder";
-import { GlobeIcon, SparklesIcon } from "@/components/ObsidianIcons";
+import { GlobeIcon, ShieldIcon, SparklesIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
@@ -107,8 +109,10 @@ const STYLE_PRESETS: readonly PresetDef[] = [
 export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: SimpleSettingsViewProps) {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
+  const navigate = useNavigate();
   const { showSuccess, showError } = useToast();
 
+  const vpnQ = useQuery({ queryKey: ["vpnStatus"], queryFn: apiGetVpnStatus, retry: false });
   const [cookieChecks, setCookieChecks] = useState<CookieCheckItem[] | null>(null);
   const checkCookiesMut = useMutation({ mutationFn: apiCheckCookies });
   const [embyTestResult, setEmbyTestResult] = useState<EmbyTestResponse | null>(null);
@@ -433,6 +437,45 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           </Box>
           <Button size="small" variant="outlined" disabled={checkCookiesMut.isPending} onClick={handleCheckCookies}>
             {checkCookiesMut.isPending ? "检测中..." : "检测当前已保存 Cookie"}
+          </Button>
+        </Box>
+
+        {/* Built-in Private VPN Quick Banner */}
+        <Box
+          sx={{
+            p: 1.5,
+            borderRadius: 1.5,
+            bgcolor: vpnQ.data?.running ? "rgba(16,185,129,0.08)" : tokens.surfaceSubtle,
+            border: `1px solid ${vpnQ.data?.running ? "rgba(16,185,129,0.35)" : tokens.border}`,
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 1.25,
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+            <ShieldIcon sx={{ fontSize: 17, color: vpnQ.data?.running ? tokens.ok : tokens.accent, flexShrink: 0 }} />
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 600, fontSize: "0.82rem" }}>
+                {vpnQ.data?.running
+                  ? `内置私有代理生效中：${vpnQ.data.selected_node || "默认节点"}`
+                  : "推荐：使用内置私有代理（支持机场一键导入链接）"}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                {vpnQ.data?.running
+                  ? "仅本应用内部转发，不对外开放端口；下方外部手动代理自动退居备用"
+                  : "无需部署第二套 Docker 代理容器，在「代理与网络」粘贴订阅即可选节点直接生效"}
+              </Typography>
+            </Box>
+          </Box>
+          <Button
+            size="small"
+            variant={vpnQ.data?.running ? "outlined" : "contained"}
+            onClick={() => navigate({ to: "/network" })}
+            sx={{ flexShrink: 0 }}
+          >
+            {vpnQ.data?.running ? "切换节点 / 管理订阅" : "前往一键导入"}
           </Button>
         </Box>
 

@@ -35,8 +35,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gosu \
     && rm -rf /var/lib/apt/lists/*
 
-# 安装 uv 以秒级复现锁定依赖
+# 安装 uv 以秒级复现锁定依赖，并内置 mihomo 单二进制（仅绑定 127.0.0.1 供应用内部私有代理转发）
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+COPY --from=metacubex/mihomo:latest /mihomo /usr/local/bin/mihomo
+RUN chmod +x /usr/local/bin/mihomo
 
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project

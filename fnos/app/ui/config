@@ -1,0 +1,23 @@
+{
+  ".url": {
+    "mdcx.Application": {
+      "title": "MDCx",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "8000",
+      "url": "/",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "editable"
+      },
+      "feature": {
+        "app": {
+          "navBar": true,
+          "statusBar": true,
+          "orientation": "portrait"
+        }
+      }
+    }
+  }
+}

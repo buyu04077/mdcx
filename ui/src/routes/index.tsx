@@ -18,7 +18,9 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
+import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
@@ -65,6 +67,8 @@ type FilterType = "all" | QueueItemStatus;
 
 function WorkbenchPage() {
   const { resolvedMode } = useTheme();
+  const muiTheme = useMuiTheme();
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("md"));
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const { showInfo, showSuccess, showError } = useToast();
@@ -555,13 +559,13 @@ function WorkbenchPage() {
         </Box>
       </Paper>
 
-      {/* A1 Full-Width Queue Table (Zero Default Images) */}
+      {/* A1 Full-Width Queue Table / Mobile Cards (Zero Default Images) */}
       <TableContainer component={Paper} sx={{ overflowX: "auto" }}>
         {filteredItems.length === 0 ? (
           <Box
             sx={{
-              py: 10,
-              px: 3,
+              py: { xs: 6, md: 10 },
+              px: { xs: 2, md: 3 },
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
@@ -590,7 +594,7 @@ function WorkbenchPage() {
             </Typography>
             <Typography variant="body2" sx={{ color: "text.disabled", maxWidth: 460 }}>
               {items.length === 0
-                ? `当前工作台采用无图极简模式（状态：${statusText}）。点击下方启动刮削后，结果会实时流式呈现在此全宽列表中；点击任意行可在右侧抽屉查看元数据、在线编辑 NFO、单条重刮与按需预览封面。`
+                ? `当前工作台采用无图极简模式（状态：${statusText}）。点击下方启动刮削后，结果会实时流式呈现在此列表中；点击任意项可打开检视器查看元数据、在线编辑 NFO、单条重刮与按需预览封面。`
                 : "尝试清空筛选词或切换状态分类。"}
             </Typography>
             <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 1, justifyContent: "center" }}>
@@ -641,6 +645,56 @@ function WorkbenchPage() {
                 配置目录与规则
               </Button>
             </Box>
+          </Box>
+        ) : isMobile ? (
+          <Box sx={{ p: 1.25, display: "flex", flexDirection: "column", gap: 1 }}>
+            {filteredItems.map((item) => {
+              const isSelected = drawerOpen && selectedItem?.id === item.id;
+              return (
+                <Box
+                  key={item.id}
+                  onClick={() => handleOpenInspector(item)}
+                  sx={{
+                    p: 1.35,
+                    borderRadius: 1.75,
+                    border: `1px solid ${isSelected ? tokens.borderStrong : tokens.border}`,
+                    bgcolor: isSelected ? tokens.active : tokens.surfaceSubtle,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 0.55,
+                    cursor: "pointer",
+                  }}
+                >
+                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+                    <Typography variant="body2" className="mono" sx={{ fontWeight: 700 }}>
+                      {item.code}
+                    </Typography>
+                    {renderStatus(item.status)}
+                  </Box>
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      fontSize: "0.82rem",
+                      fontWeight: 500,
+                      display: "-webkit-box",
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: "vertical",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {item.title}
+                  </Typography>
+                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, mt: 0.25 }}>
+                    <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1 }}>
+                      {item.actor}
+                    </Typography>
+                    <Typography variant="caption" className="mono tabular-nums" color="text.disabled">
+                      {item.timestamp}
+                    </Typography>
+                  </Box>
+                </Box>
+              );
+            })}
           </Box>
         ) : (
           <Table size="small" aria-label="scrape queue table">
@@ -740,7 +794,7 @@ function WorkbenchPage() {
       <InspectorDrawer item={selectedItem} open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
       {/* Server Directory Browser Dialog */}
-      <Dialog open={browserOpen} onClose={() => setBrowserOpen(false)} maxWidth="md" fullWidth>
+      <Dialog open={browserOpen} onClose={() => setBrowserOpen(false)} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle
           sx={{
             px: 2.5,
@@ -774,7 +828,7 @@ function WorkbenchPage() {
       </Dialog>
 
       {/* Success History List Dialog (success.txt) */}
-      <Dialog open={successDialogOpen} onClose={() => setSuccessDialogOpen(false)} maxWidth="md" fullWidth>
+      <Dialog open={successDialogOpen} onClose={() => setSuccessDialogOpen(false)} maxWidth="md" fullWidth fullScreen={isMobile}>
         <DialogTitle
           sx={{
             px: 2.5,

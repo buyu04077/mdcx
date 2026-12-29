@@ -239,8 +239,11 @@ function LogsComponent() {
   return (
     <Paper
       sx={{
-        height: "calc(100vh - 96px)",
-        minHeight: 460,
+        height: {
+          xs: "calc(100dvh - 146px - env(safe-area-inset-bottom))",
+          md: "calc(100vh - 96px)",
+        },
+        minHeight: { xs: 360, md: 460 },
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
@@ -249,14 +252,14 @@ function LogsComponent() {
       {/* Terminal Header */}
       <Box
         sx={{
-          px: 2.25,
-          py: 1.35,
+          px: { xs: 1.5, md: 2.25 },
+          py: 1.25,
           borderBottom: `1px solid ${tokens.border}`,
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 1.25,
+          gap: 1,
         }}
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
@@ -280,13 +283,14 @@ function LogsComponent() {
 
           <Box
             sx={{
-              display: "inline-flex",
+              display: "flex",
+              overflowX: "auto",
+              maxWidth: "100%",
               p: 0.3,
               borderRadius: 1.5,
               bgcolor: tokens.surfaceSubtle,
               border: `1px solid ${tokens.border}`,
               gap: 0.25,
-              flexWrap: "wrap",
             }}
           >
             {(
@@ -336,13 +340,13 @@ function LogsComponent() {
           </Box>
         </Box>
 
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.85, flexWrap: "wrap" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap", width: { xs: "100%", md: "auto" } }}>
           <TextField
             size="small"
             placeholder="搜索番号 / 演员 / 错误..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            sx={{ width: 175 }}
+            sx={{ flex: { xs: "1 1 140px", md: "none" }, width: { md: 175 } }}
             slotProps={{
               input: {
                 startAdornment: (

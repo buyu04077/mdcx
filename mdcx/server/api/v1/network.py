@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from mdcx.config.manager import manager
 from mdcx.config.models import Website
 from mdcx.signals import signal
+from mdcx.vpn import get_effective_proxy, vpn_manager
 from mdcx.web_async import AsyncWebClient
 
 router = APIRouter(prefix="/network", tags=["网络检测"])
@@ -260,15 +261,19 @@ async def check_network(body: NetworkCheckRequest | None = None) -> NetworkCheck
     else:
         targets_to_run = all_targets
 
-    proxy_desc = (
-        f"代理 {manager.config.proxy}" if manager.config.use_proxy and manager.config.proxy else "直连模式（未启用代理）"
-    )
+    proxy = get_effective_proxy()
+    if vpn_manager.get_effective_proxy_url():
+        cur_node = vpn_manager.get_state().selected_node or "默认节点"
+        proxy_desc = f"内置代理 ({cur_node})"
+    elif proxy:
+        proxy_desc = f"外部代理 {proxy}"
+    else:
+        proxy_desc = "直连模式（未启用代理）"
     signal.show_net_info(
         f"开始网络连通性检测：共 {len(targets_to_run)} 个目标 · {proxy_desc} · 超时 {manager.config.timeout}s"
     )
 
     sem = asyncio.Semaphore(8)
-    proxy = manager.config.proxy if manager.config.use_proxy and manager.config.proxy else None
     web_client = AsyncWebClient(
         proxy=proxy,
         retry=1,

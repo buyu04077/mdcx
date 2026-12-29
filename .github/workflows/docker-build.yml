@@ -101,6 +101,11 @@ jobs:
           # 验证 SPA 首页可访问
           curl -fsS http://127.0.0.1:18000/ | grep -qi "<html"
 
+          # 验证内置私有代理内核 mihomo 已集成且仅限本机回环
+          docker exec mdcx-smoke /usr/local/bin/mihomo -v
+          curl -fsS -H "X-API-KEY: smoke-test-key" http://127.0.0.1:18000/api/v1/vpn/status | grep -q '"core_installed":true'
+          curl -fsS -H "X-API-KEY: smoke-test-key" http://127.0.0.1:18000/api/v1/vpn/status | grep -q '"local_only":true'
+
           # 验证 MDCX_DATA_DIR=/data 单目录持久化文件已以 UID 1000:1000 落盘
           docker exec mdcx-smoke test -f /data/config.json
           docker exec mdcx-smoke test -f /data/MDCx.config
@@ -109,6 +114,24 @@ jobs:
           echo "Smoke test passed! /data/config.json owner=${OWNER}"
           test "${OWNER}" = "1000:1000"
           docker exec mdcx-smoke ls -la /data
+
+      - name: Package fnOS native application (.fpk) via fnpack
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o "$HOME/.local/bin/fnpack" https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+          chmod +x "$HOME/.local/bin/fnpack"
+          sed -i 's/\r$//' fnos/cmd/* fnos/manifest
+          chmod +x fnos/cmd/*
+          "$HOME/.local/bin/fnpack" build --directory ./fnos --nosign
+          ls -lh *.fpk
+
+      - name: Upload fnOS application package (.fpk)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdcx-fnos-fpk
+          path: "*.fpk"
+          retention-days: 30
 
       - name: Export offline image archive for fnOS local import
         if: github.event_name != 'workflow_dispatch' || inputs.export_tar

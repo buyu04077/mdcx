@@ -1,0 +1,13 @@
+appname               = mdcx
+version               = 2.1.0
+display_name          = MDCx
+desc                  = 现代化媒体刮削与整理中心，内置私有 VPN 订阅代理（仅本应用转发）与手机端自适应 WebUI，支持本地盘与 WebDAV 双模整理及 Emby/Jellyfin 演员头像联动。
+platform              = x86
+source                = thirdparty
+maintainer            = buyu04077
+maintainer_url        = https://github.com/buyu04077/mdcx
+distributor           = buyu04077
+distributor_url       = https://github.com/buyu04077/mdcx
+desktop_uidir         = ui
+desktop_applaunchname = mdcx.Application
+service_port          = 8000

@@ -27,7 +27,9 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
+import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AxiosError } from "axios";
@@ -217,6 +219,8 @@ const EMPTY_PROFILE_FORM: ProfileFormState = {
 
 function FilesPage() {
   const { resolvedMode } = useTheme();
+  const muiTheme = useMuiTheme();
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("md"));
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -1114,8 +1118,146 @@ function FilesPage() {
             </Alert>
           )}
 
-          {/* File Table */}
-          {!listQ.isLoading && !listQ.error && (
+          {/* File Table (Desktop) / Compact Touch Cards (Mobile) */}
+          {!listQ.isLoading && !listQ.error && isMobile ? (
+            <Box
+              sx={{
+                border: `1px solid ${tokens.border}`,
+                borderRadius: 1.5,
+                maxHeight: "calc(100dvh - 340px)",
+                minHeight: 220,
+                overflowY: "auto",
+                p: 1,
+                display: "flex",
+                flexDirection: "column",
+                gap: 0.85,
+              }}
+            >
+              {filteredItems.length === 0 ? (
+                <Typography variant="caption" color="text.disabled" sx={{ py: 5, textAlign: "center" }}>
+                  {items.length === 0 ? "当前目录为空" : "没有匹配当前筛选条件的文件"}
+                </Typography>
+              ) : (
+                filteredItems.map((item) => {
+                  const ext = getExt(item.name);
+                  const isDir = item.type === "directory";
+                  const isVideo = !isDir && VIDEO_EXTS.has(ext);
+                  const isImage = !isDir && IMAGE_EXTS.has(ext);
+                  const isText = !isDir && TEXT_EXTS.has(ext);
+                  const checked = selected.has(item.path);
+                  return (
+                    <Box
+                      key={item.path}
+                      sx={{
+                        p: 1.1,
+                        borderRadius: 1.5,
+                        border: `1px solid ${checked ? tokens.borderStrong : tokens.border}`,
+                        bgcolor: checked ? tokens.active : tokens.surfaceSubtle,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 0.6,
+                      }}
+                    >
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+                        <Checkbox
+                          size="small"
+                          checked={checked}
+                          onChange={() => toggleSelect(item.path)}
+                          sx={{ p: 0.35 }}
+                        />
+                        <Box
+                          onClick={() => {
+                            if (isDir) setCurrentPath(item.path);
+                            else if (isText) handleOpenText(item);
+                            else if (isImage) {
+                              setPreviewItem(item);
+                              setPreviewRevealed(false);
+                            }
+                          }}
+                          sx={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 0.85,
+                            flex: 1,
+                            minWidth: 0,
+                            cursor: isDir || isText || isImage ? "pointer" : "default",
+                          }}
+                        >
+                          {isDir ? (
+                            <FolderIcon sx={{ fontSize: 17, color: tokens.accent, flexShrink: 0 }} />
+                          ) : isVideo ? (
+                            <FilmIcon sx={{ fontSize: 17, color: tokens.ok, flexShrink: 0 }} />
+                          ) : isImage ? (
+                            <ImageIcon sx={{ fontSize: 17, color: tokens.warn, flexShrink: 0 }} />
+                          ) : (
+                            <FileIcon sx={{ fontSize: 17, color: "text.secondary", flexShrink: 0 }} />
+                          )}
+                          <Typography
+                            variant="body2"
+                            noWrap
+                            className={isDir ? undefined : "mono"}
+                            sx={{ fontSize: "0.82rem", fontWeight: isDir ? 600 : 450 }}
+                          >
+                            {item.name}
+                          </Typography>
+                        </Box>
+                      </Box>
+
+                      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", pl: 3.5 }}>
+                        <Typography variant="caption" color="text.disabled" className="mono">
+                          {isDir ? "文件夹" : formatSize(item.size)}
+                        </Typography>
+                        <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.35 }}>
+                          {isVideo && (
+                            <IconButton size="small" color="primary" onClick={() => handleSingleScrape(item)}>
+                              <PlayIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          )}
+                          {isText && (
+                            <IconButton size="small" onClick={() => handleOpenText(item)}>
+                              <EditIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          )}
+                          {isImage && (
+                            <IconButton
+                              size="small"
+                              onClick={() => {
+                                setPreviewItem(item);
+                                setPreviewRevealed(false);
+                              }}
+                            >
+                              <EyeIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                          )}
+                          <IconButton
+                            size="small"
+                            onClick={() => {
+                              setRenameTarget(item);
+                              setRenameValue(item.name);
+                            }}
+                          >
+                            <EditIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                          <IconButton
+                            size="small"
+                            onClick={() => {
+                              setMoveSources([item.path]);
+                              setMoveDest(currentPath);
+                            }}
+                          >
+                            <MoveIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                          <IconButton size="small" color="error" onClick={() => setDeleteTargets([item.path])}>
+                            <TrashIcon sx={{ fontSize: 14 }} />
+                          </IconButton>
+                        </Box>
+                      </Box>
+                    </Box>
+                  );
+                })
+              )}
+            </Box>
+          ) : !listQ.isLoading && !listQ.error && (
             <TableContainer
               sx={{
                 border: `1px solid ${tokens.border}`,

@@ -17,7 +17,9 @@ class Computed:
 
         self.random_headers = get_random_headers()
 
-        proxy = config.proxy if config.use_proxy else None
+        from ..vpn import get_effective_proxy
+
+        proxy = get_effective_proxy(config)
         self.llm_client = LLMClient(
             api_key=config.translate_config.llm_key,
             base_url=config.translate_config.llm_url.unicode_string(),

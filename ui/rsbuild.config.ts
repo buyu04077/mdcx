@@ -6,6 +6,12 @@ export default defineConfig({
   plugins: [pluginReact()],
   html: {
     title: "MDCx Studio",
+    meta: {
+      viewport: "width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover",
+      "apple-mobile-web-app-capable": "yes",
+      "mobile-web-app-capable": "yes",
+      "apple-mobile-web-app-status-bar-style": "default",
+    },
   },
   tools: {
     rspack: {

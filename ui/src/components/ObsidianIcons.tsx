@@ -330,3 +330,29 @@ export const ImageIcon = (props: SvgIconProps) => (
     <polyline points="21 15 16 10 5 21" />
   </SvgIcon>
 );
+
+export const ShieldIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+  </SvgIcon>
+);
+
+export const ZapIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+  </SvgIcon>
+);
+
+export const MenuIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <line x1="3" y1="6" x2="21" y2="6" />
+    <line x1="3" y1="12" x2="21" y2="12" />
+    <line x1="3" y1="18" x2="21" y2="18" />
+  </SvgIcon>
+);
+
+export const CheckIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <polyline points="20 6 9 17 4 12" />
+  </SvgIcon>
+);

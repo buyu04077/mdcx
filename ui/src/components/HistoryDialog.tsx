@@ -20,7 +20,9 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from "@mui/material";
+import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
@@ -77,6 +79,8 @@ function historyToQueueItem(rec: HistoryRecordItem): ScrapeQueueItem {
 
 export function HistoryDialog({ open, onClose, onInspectItem }: HistoryDialogProps) {
   const { resolvedMode } = useTheme();
+  const muiTheme = useMuiTheme();
+  const isMobile = useMediaQuery(muiTheme.breakpoints.down("md"));
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const { showSuccess, showError } = useToast();
   const queryClient = useQueryClient();
@@ -140,7 +144,7 @@ export function HistoryDialog({ open, onClose, onInspectItem }: HistoryDialogPro
   const items = itemsQ.data?.items || [];
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth>
+    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth fullScreen={isMobile}>
       <DialogTitle
         sx={{
           px: 2.5,

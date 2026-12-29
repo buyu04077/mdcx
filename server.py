@@ -32,13 +32,16 @@ def init():
 async def lifespan(_app: FastAPI):
     from mdcx.server.scheduler import scrape_scheduler
     from mdcx.server.signals import signal
+    from mdcx.vpn import vpn_manager
 
     signal.set_event_loop(asyncio.get_running_loop())
+    await vpn_manager.startup()
     scrape_scheduler.start()
     try:
         yield
     finally:
         await scrape_scheduler.stop()
+        await vpn_manager.shutdown()
 
 
 def create_app() -> FastAPI:

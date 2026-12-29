@@ -1,0 +1,9 @@
+#!/bin/bash
+
+### 安装后回调：同步向导端口到 UI 入口配置
+
+if [ -n "${MDCX_PORT:-}" ] && [ -n "${TRIM_APPDEST:-}" ] && [ -f "${TRIM_APPDEST}/ui/config" ]; then
+    sed -i "s/\"port\": \"[0-9]*\"/\"port\": \"${MDCX_PORT}\"/" "${TRIM_APPDEST}/ui/config" 2>/dev/null || true
+fi
+
+exit 0

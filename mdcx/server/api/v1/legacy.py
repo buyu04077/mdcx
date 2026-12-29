@@ -453,7 +453,9 @@ def _parse_cookie_str(raw: str) -> dict[str, str]:
 @router.post("/cookies", summary="Cookie / Token 有效性真实检测", operation_id="checkCookies")
 async def check_cookies() -> CookieCheckResponse:
     """并发检测 JavDB Cookie、JavBus Cookie 与 ThePornDB API Token 的真实有效性"""
-    proxy = manager.config.proxy if manager.config.use_proxy and manager.config.proxy else None
+    from mdcx.vpn import get_effective_proxy
+
+    proxy = get_effective_proxy()
     web_client = AsyncWebClient(
         proxy=proxy,
         retry=1,

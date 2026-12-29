@@ -1,0 +1,65 @@
+[
+  {
+    "stepTitle": "基础与安全配置",
+    "items": [
+      {
+        "type": "password",
+        "field": "MDCX_API_KEY",
+        "label": "WebUI 登录密钥 (MDCX_API_KEY)",
+        "initValue": "",
+        "rules": [
+          {
+            "required": true,
+            "message": "请设置登录密钥（打开 MDCx 网页或手机 App 时使用）"
+          }
+        ],
+        "tips": "用于保护你的 MDCx 网页与内置代理管理面板，请务必设置不易猜测的密钥"
+      },
+      {
+        "type": "text",
+        "field": "MDCX_PORT",
+        "label": "WebUI 访问端口",
+        "initValue": "8000",
+        "rules": [
+          {
+            "required": true,
+            "message": "请输入服务端口（默认 8000）"
+          }
+        ],
+        "tips": "仅暴露此 WebUI 端口；内置私有代理仅限容器内部 127.0.0.1 转发，不对外开放"
+      }
+    ]
+  },
+  {
+    "stepTitle": "媒体目录与权限配置",
+    "items": [
+      {
+        "type": "text",
+        "field": "MDCX_MEDIA_DIR",
+        "label": "宿主机媒体总目录路径",
+        "initValue": "/vol1/1000/Video",
+        "rules": [
+          {
+            "required": true,
+            "message": "请填写飞牛 NAS 上的媒体总目录真实路径"
+          }
+        ],
+        "tips": "在飞牛文件管理右键目录→详细信息→复制原始路径（建议同时包含待刮削目录与成品库，实现同盘秒移）"
+      },
+      {
+        "type": "text",
+        "field": "MDCX_PUID",
+        "label": "运行用户 UID (PUID)",
+        "initValue": "1000",
+        "tips": "飞牛首个管理员通常为 1000，确保对媒体目录有读写权限"
+      },
+      {
+        "type": "text",
+        "field": "MDCX_PGID",
+        "label": "运行用户组 GID (PGID)",
+        "initValue": "1000",
+        "tips": "飞牛首个管理员用户组通常为 1000"
+      }
+    ]
+  }
+]

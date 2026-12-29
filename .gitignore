@@ -32,6 +32,7 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+!fnos/manifest
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -180,11 +181,13 @@ mdcx_history.db
 mdcx_history.db-wal
 mdcx_history.db-shm
 userdata/
+/vpn/
 Log/
 
 # dev files
 dev/
 *.ipynb
 
-# docker export archives
+# docker & fnOS export archives
 *.tar.gz
+*.fpk

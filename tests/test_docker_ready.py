@@ -180,10 +180,16 @@ def test_put_config_saves_proxy_without_500():
 
 
 def test_docker_and_fnos_deploy_artifacts_present_and_clean():
-    """校验飞牛 fnOS 部署模板、entrypoint 脚本、Dockerfile 与 GitHub Actions 工作流关键配置完整。"""
+    """校验飞牛 fnOS 部署模板、.fpk 应用包、内置 mihomo 与 GitHub Actions 工作流关键配置完整。"""
+    import json
+
+    import yaml
+
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "MDCX_DATA_DIR=/data" in dockerfile
     assert "gosu" in dockerfile
+    assert "metacubex/mihomo" in dockerfile
+    assert "/usr/local/bin/mihomo" in dockerfile
     assert "sed -i 's/\\r$//' /app/docker/entrypoint.sh" in dockerfile
     assert "/health" in dockerfile
 
@@ -197,8 +203,50 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     assert "MDCX_DATA_DIR=/data" in compose
     assert "./data:/data" in compose
 
+    # 校验飞牛 fnOS .fpk 应用目录结构与 JSON/YAML 语法合法性
+    fnos_dir = REPO_ROOT / "fnos"
+    manifest = (fnos_dir / "manifest").read_text(encoding="utf-8")
+    assert "appname" in manifest and "mdcx" in manifest
+    assert "desktop_uidir" in manifest
+    assert (fnos_dir / "ICON.PNG").is_file()
+    assert (fnos_dir / "ICON_256.PNG").is_file()
+    assert (fnos_dir / "app" / "ui" / "images" / "icon_64.png").is_file()
+    assert (fnos_dir / "app" / "ui" / "images" / "icon_256.png").is_file()
+
+    privilege = json.loads((fnos_dir / "config" / "privilege").read_text(encoding="utf-8"))
+    assert privilege["defaults"]["run-as"] == "package"
+
+    resource = json.loads((fnos_dir / "config" / "resource").read_text(encoding="utf-8"))
+    assert resource["docker-project"]["projects"][0]["path"] == "docker"
+    assert "data-share" in resource
+
+    ui_cfg = json.loads((fnos_dir / "app" / "ui" / "config").read_text(encoding="utf-8"))
+    assert ui_cfg[".url"]["mdcx.Application"]["feature"]["app"]["orientation"] == "portrait"
+
+    for script_name in (
+        "main",
+        "install_init",
+        "install_callback",
+        "uninstall_init",
+        "uninstall_callback",
+        "upgrade_init",
+        "upgrade_callback",
+        "config_init",
+        "config_callback",
+    ):
+        assert (fnos_dir / "cmd" / script_name).is_file(), f"missing fnos/cmd/{script_name}"
+
+    wizard = json.loads((fnos_dir / "wizard" / "install").read_text(encoding="utf-8"))
+    assert len(wizard) >= 2
+
+    fpk_compose = yaml.safe_load((fnos_dir / "app" / "docker" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    assert "mdcx" in fpk_compose["services"]
+    assert len(fpk_compose["services"]["mdcx"]["ports"]) == 1  # 仅暴露 WebUI 端口，绝不暴露内置代理端口
+
     workflow = (REPO_ROOT / ".github" / "workflows" / "docker-build.yml").read_text(encoding="utf-8")
     assert "linux/amd64" in workflow
     assert "mdcx-linux-amd64.tar.gz" in workflow
+    assert "fnpack" in workflow
+    assert "mdcx-fnos-fpk" in workflow
     assert "actions/upload-artifact@v4" in workflow
     assert "ghcr.io" in workflow

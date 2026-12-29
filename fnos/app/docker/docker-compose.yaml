@@ -1,0 +1,21 @@
+version: "3.8"
+
+services:
+  mdcx:
+    image: ghcr.io/buyu04077/mdcx:latest
+    container_name: mdcx
+    restart: unless-stopped
+    ports:
+      - "${MDCX_PORT:-8000}:8000"
+    environment:
+      - TZ=Asia/Shanghai
+      - PUID=${MDCX_PUID:-1000}
+      - PGID=${MDCX_PGID:-1000}
+      - UMASK=002
+      - MDCX_API_KEY=${MDCX_API_KEY:-mdcx-change-me}
+      - MDCX_DATA_DIR=/data
+      - MDCX_SAFE_DIRS=/media
+      - MDCX_CORS_ORIGINS=*
+    volumes:
+      - "/var/apps/mdcx/shares/mdcx/data:/data"
+      - "${MDCX_MEDIA_DIR:-/vol1/1000/Video}:/media"
