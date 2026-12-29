@@ -36,6 +36,7 @@ import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
 import { LibraryAuditDialog } from "@/components/LibraryAuditDialog";
+import { MultiSourcePickerDialog } from "@/components/MultiSourcePicker";
 import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
 import {
   ChevronRightIcon,
@@ -128,6 +129,7 @@ function WorkbenchPage() {
   const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
   const [previewDialogOpen, setPreviewDialogOpen] = useState(false);
   const [auditDialogOpen, setAuditDialogOpen] = useState(false);
+  const [multiSourceDialogOpen, setMultiSourceDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -720,6 +722,18 @@ function WorkbenchPage() {
           />
           <Chip
             size="small"
+            onClick={() => setMultiSourceDialogOpen(true)}
+            label="多源挑片 · 换封面"
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              fontWeight: 700,
+              bgcolor: tokens.active,
+              color: tokens.accent,
+            }}
+          />
+          <Chip
+            size="small"
             onClick={() => setHistoryDialogOpen(true)}
             label={`历史 ${historyRunsCount} 批`}
             sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
@@ -1149,6 +1163,8 @@ function WorkbenchPage() {
           statusQ.refetch();
         }}
       />
+
+      <MultiSourcePickerDialog open={multiSourceDialogOpen} onClose={() => setMultiSourceDialogOpen(false)} />
     </Box>
   );
 }

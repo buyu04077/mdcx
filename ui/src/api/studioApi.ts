@@ -774,3 +774,116 @@ export async function apiBatchRescrapeLibrary(
   });
   return data;
 }
+
+// ==================== 阶段4: 多源聚合挑片 & 手动换封面器 ====================
+
+export interface MultiSourceCandidate {
+  site: string;
+  ok: boolean;
+  elapsed_ms: number;
+  error: string;
+  detail_url: string;
+  number: string;
+  title: string;
+  originaltitle: string;
+  actor: string;
+  release: string;
+  year: string;
+  runtime: string;
+  studio: string;
+  series: string;
+  tag: string;
+  outline: string;
+  originalplot: string;
+  poster: string;
+  thumb: string;
+  extrafanart: string[];
+}
+
+export interface CoverCandidate {
+  url: string;
+  site: string;
+  kind: "poster" | "thumb" | "fanart";
+  label: string;
+}
+
+export interface MultiSourceSearchResponse {
+  number: string;
+  queried_sites: string[];
+  available_sites: string[];
+  succeeded_count: number;
+  candidates: MultiSourceCandidate[];
+  cover_candidates: CoverCandidate[];
+}
+
+export interface ApplySourceFields {
+  number?: string;
+  title?: string;
+  originaltitle?: string;
+  actor?: string;
+  year?: string;
+  release?: string;
+  runtime?: string;
+  studio?: string;
+  series?: string;
+  tag?: string;
+  outline?: string;
+  originalplot?: string;
+}
+
+export interface ApplySourcePayload {
+  video_path: string;
+  fields?: ApplySourceFields;
+  poster_url?: string;
+  thumb_url?: string;
+  sync_fanart_from_thumb?: boolean;
+  refresh_emby?: boolean;
+}
+
+export interface ApplySourceResponse {
+  nfo_updated: boolean;
+  nfo_path: string;
+  written_images: string[];
+  emby_refreshed: boolean;
+  emby_message: string;
+  message: string;
+}
+
+export async function apiSearchMultiSources(body: {
+  number: string;
+  sites?: string[];
+  timeout_sec?: number;
+}): Promise<MultiSourceSearchResponse> {
+  const { data } = await client.post<Ok<MultiSourceSearchResponse>, unknown, true>({
+    url: "/api/v1/studio/search-sources",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiFetchProxyImageUrl(url: string): Promise<string> {
+  const { data } = await client.get<Ok<Blob>, unknown, true>({
+    url: "/api/v1/studio/image-proxy",
+    query: { url },
+    responseType: "blob",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return URL.createObjectURL(data);
+}
+
+export async function apiApplyMultiSource(body: ApplySourcePayload): Promise<ApplySourceResponse> {
+  const { data } = await client.post<Ok<ApplySourceResponse>, unknown, true>({
+    url: "/api/v1/studio/apply-source",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

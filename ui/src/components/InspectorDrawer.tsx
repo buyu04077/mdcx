@@ -16,6 +16,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { apiFetchLocalImageUrl, apiReadNfo, apiSaveNfo, apiScrapeSingle, type NfoData } from "@/api/studioApi";
+import { MultiSourcePickerPanel } from "@/components/MultiSourcePicker";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -38,7 +39,7 @@ interface InspectorDrawerProps {
   onClose: () => void;
 }
 
-type DrawerTab = "meta" | "nfo" | "rescrape";
+type DrawerTab = "meta" | "nfo" | "multisource" | "rescrape";
 
 export function InspectorDrawer({ item, open, onClose }: InspectorDrawerProps) {
   const { resolvedMode } = useTheme();
@@ -229,18 +230,20 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
       <Box sx={{ px: 2.5, py: 1.25, borderBottom: `1px solid ${tokens.border}`, flexShrink: 0 }}>
         <Box
           sx={{
-            display: "inline-flex",
+            display: "flex",
+            flexWrap: "wrap",
             p: 0.35,
             borderRadius: 1.75,
             bgcolor: tokens.surfaceSubtle,
             border: `1px solid ${tokens.border}`,
-            gap: 0.25,
+            gap: 0.35,
           }}
         >
           {(
             [
               { id: "meta", label: "元数据" },
               { id: "nfo", label: "编辑 NFO" },
+              { id: "multisource", label: "多源挑片" },
               { id: "rescrape", label: "单条重刮" },
             ] as const
           ).map((t) => {
@@ -249,16 +252,22 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
               <Button
                 key={t.id}
                 size="small"
+                variant={active ? "contained" : "text"}
                 onClick={() => handleTabChange(t.id)}
                 sx={{
-                  px: 1.4,
-                  py: 0.3,
+                  px: 1.25,
+                  py: 0.35,
                   minWidth: "auto",
                   borderRadius: 1.25,
                   fontSize: "0.75rem",
-                  bgcolor: active ? tokens.active : "transparent",
-                  color: active ? "text.primary" : "text.disabled",
-                  fontWeight: active ? 600 : 450,
+                  boxShadow: "none",
+                  bgcolor: active ? tokens.accent : "transparent",
+                  color: active ? "#ffffff" : "text.secondary",
+                  fontWeight: active ? 700 : 500,
+                  "&:hover": {
+                    bgcolor: active ? tokens.accent : tokens.hover,
+                    color: active ? "#ffffff" : "text.primary",
+                  },
                 }}
               >
                 {t.label}
@@ -694,6 +703,16 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
               </>
             )}
           </Box>
+        )}
+
+        {tab === "multisource" && (
+          <MultiSourcePickerPanel
+            initialNumber={item.code}
+            targetVideoPath={item.filePath && item.filePath !== "—" ? item.filePath : item.outputPath}
+            onApplied={() => {
+              setNfoDraft(null);
+            }}
+          />
         )}
 
         {tab === "rescrape" && (

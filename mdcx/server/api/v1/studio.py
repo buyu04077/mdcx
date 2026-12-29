@@ -1,25 +1,36 @@
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import os
 import re
 import shutil
+import time
+import urllib.parse
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import Response
 from lxml import etree
 from pydantic import BaseModel, Field
 
 from mdcx.base.number import remove_escape_string
+from mdcx.config.enums import Language, Website
 from mdcx.config.extend import deal_url, get_movie_path_setting
 from mdcx.config.manager import manager
+from mdcx.core.file_crawler import MULTI_LANGUAGE_WEBSITES, _extract_crawler_error
 from mdcx.core.scraper import again_search, start_new_scrape
+from mdcx.crawler import CrawlerProvider
 from mdcx.models.enums import FileMode
 from mdcx.models.flags import Flags
+from mdcx.models.types import CrawlerInput
 from mdcx.number import get_file_number, is_uncensored
+from mdcx.server.signals import signal as server_signal
 from mdcx.storage import (
+    WebDavError,
     format_webdav_uri,
     is_webdav_uri,
     normalize_webdav_uri,
@@ -27,8 +38,10 @@ from mdcx.storage import (
     webdav_registry,
 )
 from mdcx.storage.remote_scraper import resolve_remote_movie_paths
+from mdcx.tools.emby_actor_image import refresh_emby_library
 
 from .files import get_allowed_media_dirs
+from .legacy import NfoData, _parse_nfo_xml_bytes, _resolve_nfo_path, _update_nfo_xml_bytes
 from .utils import check_path_access
 
 router = APIRouter(prefix="/studio", tags=["手动精品工作台"])
@@ -938,3 +951,473 @@ async def delete_library_items(body: LibraryDeleteRequest):
 async def batch_rescrape_library(body: BatchRescrapeRequest):
     """复用于体检缺损列表的批量精准补刮（严格仅处理用户勾选条目）。"""
     return await execute_preview_scrape(ExecutePreviewRequest(items=body.items))
+
+
+# ==================== 阶段4: 多源聚合挑片 & 手动换封面器 ====================
+
+_MULTI_SOURCE_AVAILABLE_SITES: list[str] = [
+    "javdb",
+    "javbus",
+    "dmm",
+    "mgstage",
+    "jav321",
+    "airav_cc",
+    "javlibrary",
+    "fc2",
+    "fc2club",
+    "fc2hub",
+    "prestige",
+    "faleno",
+    "theporndb",
+]
+_SHORT_NUM_RE = re.compile(r"^\d{2,4}([A-Za-z]{2,}-\d+)$")
+_MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home", ".arpa")
+
+
+class MultiSourceSearchRequest(BaseModel):
+    number: str = Field(..., min_length=1, description="要检索的番号，例如 SSIS-001")
+    sites: list[str] = Field(default_factory=list, description="要并发查询的站点列表，留空按番号类型自动选取常用站点")
+    timeout_sec: float = Field(default=15.0, ge=3.0, le=30.0, description="单站点最大等待超时秒数")
+
+
+class MultiSourceCandidate(BaseModel):
+    site: str
+    ok: bool
+    elapsed_ms: int = 0
+    error: str = ""
+    detail_url: str = ""
+    number: str = ""
+    title: str = ""
+    originaltitle: str = ""
+    actor: str = ""
+    release: str = ""
+    year: str = ""
+    runtime: str = ""
+    studio: str = ""
+    series: str = ""
+    tag: str = ""
+    outline: str = ""
+    originalplot: str = ""
+    poster: str = ""
+    thumb: str = ""
+    extrafanart: list[str] = Field(default_factory=list)
+
+
+class CoverCandidate(BaseModel):
+    url: str
+    site: str
+    kind: Literal["poster", "thumb", "fanart"]
+    label: str
+
+
+class MultiSourceSearchResponse(BaseModel):
+    number: str
+    queried_sites: list[str]
+    available_sites: list[str]
+    succeeded_count: int
+    candidates: list[MultiSourceCandidate]
+    cover_candidates: list[CoverCandidate]
+
+
+class ApplySourceFields(BaseModel):
+    number: str | None = None
+    title: str | None = None
+    originaltitle: str | None = None
+    actor: str | None = None
+    year: str | None = None
+    release: str | None = None
+    runtime: str | None = None
+    studio: str | None = None
+    series: str | None = None
+    tag: str | None = None
+    outline: str | None = None
+    originalplot: str | None = None
+
+
+class ApplySourceRequest(BaseModel):
+    video_path: str = Field(..., min_length=1, description="目标视频路径或 .nfo 路径（本地或 webdav://）")
+    fields: ApplySourceFields | None = Field(default=None, description="需更新的 NFO 元数据字段（仅覆写非空字段）")
+    poster_url: str = Field(default="", description="待替换的竖版海报 URL（留空不改）")
+    thumb_url: str = Field(default="", description="待替换的横版封面/背景图 URL（留空不改）")
+    sync_fanart_from_thumb: bool = Field(default=True, description="替换 thumb 时同步更新 fanart.jpg")
+    refresh_emby: bool = Field(default=True, description="应用后是否通知 Emby/Jellyfin 刷新媒体库")
+
+
+class ApplySourceResponse(BaseModel):
+    nfo_updated: bool
+    nfo_path: str
+    written_images: list[str]
+    emby_refreshed: bool
+    emby_message: str
+    message: str
+
+
+def _default_sites_for_number(number: str) -> list[str]:
+    upper = number.strip().upper()
+    if "FC2" in upper:
+        return ["fc2", "fc2club", "fc2hub", "javdb"]
+    if _SHORT_NUM_RE.match(upper):
+        return ["mgstage", "javdb", "javbus", "dmm", "jav321"]
+    return ["javdb", "javbus", "dmm", "mgstage", "jav321", "airav_cc"]
+
+
+def _validate_remote_image_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="图片 URL 不能为空")
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="仅允许 http/https 远程图片地址")
+    if parsed.username or parsed.password or "@" in (parsed.netloc or ""):
+        raise HTTPException(status_code=400, detail="图片 URL 不允许包含认证信息")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise HTTPException(status_code=400, detail="无效的图片主机地址")
+    if host == "localhost" or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        raise HTTPException(status_code=403, detail="禁止代理访问局域网或本机地址")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            raise HTTPException(status_code=403, detail="禁止代理访问内网保留 IP 地址")
+    except ValueError:
+        pass
+    return url
+
+
+def _detect_image_mime(raw: bytes) -> str | None:
+    if len(raw) < 12:
+        return None
+    if raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+async def _download_remote_image_checked(raw_url: str) -> tuple[bytes, str]:
+    url = _validate_remote_image_url(raw_url)
+    parsed = urllib.parse.urlparse(url)
+    referer = f"{parsed.scheme}://{parsed.netloc}/"
+    raw, err = await manager.computed.async_client.get_content(
+        url,
+        headers={"Referer": referer, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"},
+    )
+    if raw is None:
+        raise HTTPException(status_code=502, detail=f"拉取远程图片失败：{err or '网络不可达'}")
+    if len(raw) > _MAX_PROXY_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="远程图片体积超过 10MB 上限")
+    mime = _detect_image_mime(raw)
+    if mime is None:
+        raise HTTPException(status_code=415, detail="远端返回内容并非有效图片格式")
+    return raw, mime
+
+
+@router.post("/search-sources", summary="多站点并发搜源比对（手动挑片）", operation_id="searchMultiSources")
+async def search_multi_sources(body: MultiSourceSearchRequest) -> MultiSourceSearchResponse:
+    """按番号并发查询多个元数据站点，返回结构化文本元数据与候选封面图列表（不修改任何本地文件）。"""
+    number = body.number.strip()
+    if not number:
+        raise HTTPException(status_code=400, detail="请填写要检索的番号")
+
+    requested = [s.strip().lower() for s in body.sites if s and s.strip()] or _default_sites_for_number(number)
+    sites_to_run: list[Website] = []
+    seen_sites: set[Website] = set()
+    for raw_site in requested:
+        try:
+            w = Website(raw_site)
+        except ValueError:
+            continue
+        if w not in seen_sites:
+            seen_sites.add(w)
+            sites_to_run.append(w)
+
+    if not sites_to_run:
+        raise HTTPException(status_code=400, detail="未匹配到任何有效数据源站点")
+
+    short_match = _SHORT_NUM_RE.match(number.upper())
+    short_number = short_match.group(1) if short_match else ""
+
+    provider = CrawlerProvider(manager.config, manager.computed.async_client)
+    sem = asyncio.Semaphore(4)
+
+    async def _query_one(site: Website) -> MultiSourceCandidate:
+        t0 = time.monotonic()
+        async with sem:
+            try:
+                query_num = short_number if (short_number and site not in (Website.MGSTAGE, Website.AVSEX)) else number
+                lang = Language.ZH_CN if site in MULTI_LANGUAGE_WEBSITES else Language.JP
+                task_input = CrawlerInput(
+                    appoint_number="",
+                    appoint_url="",
+                    file_path=None,
+                    mosaic="",
+                    number=query_num,
+                    short_number=short_number,
+                    language=lang,
+                    org_language=lang,
+                )
+                crawler = await provider.get(site)
+                resp = await asyncio.wait_for(crawler.run(task_input), timeout=body.timeout_sec)
+                elapsed_ms = int((time.monotonic() - t0) * 1000)
+                data = resp.data
+                if data is None or not (data.title or data.poster or data.thumb or data.actors):
+                    err_msg = _extract_crawler_error(site, resp)
+                    return MultiSourceCandidate(site=site.value, ok=False, elapsed_ms=elapsed_ms, error=err_msg)
+
+                release = (data.release or "").replace("/", "-").strip()
+                year = (data.year or "").strip()
+                if not year and release:
+                    ym = re.search(r"\d{4}", release)
+                    if ym:
+                        year = ym.group()
+
+                ext_id = str(getattr(data, "external_id", "") or "").strip()
+                detail_url = ext_id if ext_id.startswith(("http://", "https://")) else ""
+                extras = [u.strip() for u in (data.extrafanart or []) if isinstance(u, str) and u.strip().startswith("http")][:12]
+
+                return MultiSourceCandidate(
+                    site=site.value,
+                    ok=True,
+                    elapsed_ms=elapsed_ms,
+                    detail_url=detail_url,
+                    number=(data.number or number).strip(),
+                    title=(data.title or "").strip(),
+                    originaltitle=(data.originaltitle or "").strip(),
+                    actor=",".join(a.strip() for a in (data.actors or []) if a and a.strip()),
+                    release=release,
+                    year=year,
+                    runtime=str(data.runtime or "").strip(),
+                    studio=(data.studio or "").strip(),
+                    series=(data.series or "").strip(),
+                    tag=",".join(t.strip() for t in (data.tags or []) if t and t.strip()),
+                    outline=(data.outline or "").strip(),
+                    originalplot=(data.originalplot or "").strip(),
+                    poster=(data.poster or "").strip(),
+                    thumb=(data.thumb or "").strip(),
+                    extrafanart=extras,
+                )
+            except TimeoutError:
+                return MultiSourceCandidate(
+                    site=site.value,
+                    ok=False,
+                    elapsed_ms=int((time.monotonic() - t0) * 1000),
+                    error=f"超过 {int(body.timeout_sec)}s 超时",
+                )
+            except Exception as exc:
+                msg = str(exc).splitlines()[0].strip() if str(exc) else type(exc).__name__
+                return MultiSourceCandidate(
+                    site=site.value,
+                    ok=False,
+                    elapsed_ms=int((time.monotonic() - t0) * 1000),
+                    error=msg,
+                )
+
+    try:
+        candidates = list(await asyncio.gather(*(_query_one(s) for s in sites_to_run)))
+    finally:
+        await provider.close()
+
+    # 聚合去重所有站点的候选海报/横版封面/剧照
+    cover_candidates: list[CoverCandidate] = []
+    seen_urls: set[str] = set()
+    for c in candidates:
+        if not c.ok:
+            continue
+        if c.poster and c.poster.startswith(("http://", "https://")) and c.poster not in seen_urls:
+            seen_urls.add(c.poster)
+            cover_candidates.append(CoverCandidate(url=c.poster, site=c.site, kind="poster", label=f"{c.site.upper()} · 竖版海报"))
+        if c.thumb and c.thumb.startswith(("http://", "https://")) and c.thumb not in seen_urls:
+            seen_urls.add(c.thumb)
+            cover_candidates.append(CoverCandidate(url=c.thumb, site=c.site, kind="thumb", label=f"{c.site.upper()} · 横版封面"))
+        for idx, extra_url in enumerate(c.extrafanart[:6], start=1):
+            if extra_url not in seen_urls:
+                seen_urls.add(extra_url)
+                cover_candidates.append(
+                    CoverCandidate(url=extra_url, site=c.site, kind="fanart", label=f"{c.site.upper()} · 剧照 #{idx}")
+                )
+
+    succeeded = sum(1 for c in candidates if c.ok)
+    return MultiSourceSearchResponse(
+        number=number,
+        queried_sites=[s.value for s in sites_to_run],
+        available_sites=_MULTI_SOURCE_AVAILABLE_SITES,
+        succeeded_count=succeeded,
+        candidates=candidates,
+        cover_candidates=cover_candidates,
+    )
+
+
+@router.get("/image-proxy", summary="经由内置 VPN 代理预览候选封面图", operation_id="proxyRemoteImage")
+async def proxy_remote_image(url: Annotated[str, Query(description="远程候选图片 URL")]):
+    """经由服务端内置智能分流客户端拉取候选封面，防盗链、防直连暴露并严格阻断 SSRF 内网访问。"""
+    raw, mime = await _download_remote_image_checked(url)
+    return Response(content=raw, media_type=mime, headers={"Cache-Control": "private, max-age=300"})
+
+
+def _merge_nfo_fields(base: NfoData, patch: ApplySourceFields) -> NfoData:
+    data = base.model_dump()
+    for key, val in patch.model_dump(exclude_none=True).items():
+        data[key] = val
+    if not data.get("year") and data.get("release"):
+        ym = re.search(r"\d{4}", str(data["release"]))
+        if ym:
+            data["year"] = ym.group()
+    return NfoData(**data)
+
+
+def _select_image_targets(existing_names: set[str], stem: str, kind: Literal["poster", "thumb", "fanart"]) -> list[str]:
+    targets: list[str] = []
+    prefixed = f"{stem}-{kind}.jpg"
+    simple = f"{kind}.jpg"
+    low_map = {n.lower(): n for n in existing_names}
+    if prefixed.lower() in low_map:
+        targets.append(low_map[prefixed.lower()])
+    if simple.lower() in low_map:
+        targets.append(low_map[simple.lower()])
+    if not targets:
+        targets.append(simple)
+    return list(dict.fromkeys(targets))
+
+
+@router.post("/apply-source", summary="应用选定多源元数据与封面并刷新 Emby", operation_id="applyMultiSource")
+async def apply_multi_source(body: ApplySourceRequest) -> ApplySourceResponse:
+    """将人工挑选的元数据字段写入 .nfo，替换 poster/thumb/fanart，并可选通知 Emby/Jellyfin 刷新。"""
+    raw_path = body.video_path.strip()
+    has_field_patch = body.fields is not None and bool(body.fields.model_dump(exclude_none=True))
+    poster_url = body.poster_url.strip()
+    thumb_url = body.thumb_url.strip()
+
+    if not has_field_patch and not poster_url and not thumb_url:
+        raise HTTPException(status_code=400, detail="请至少选择一项元数据字段或候选封面图后再应用")
+
+    # 预先通过内置代理下载所选图片，确保下载失败时不产生半写入状态
+    poster_bytes: bytes | None = None
+    thumb_bytes: bytes | None = None
+    if poster_url:
+        poster_bytes, _ = await _download_remote_image_checked(poster_url)
+    if thumb_url:
+        thumb_bytes, _ = await _download_remote_image_checked(thumb_url)
+
+    nfo_updated = False
+    nfo_path_str = ""
+    written_images: list[str] = []
+
+    if is_webdav_uri(raw_path):
+        uri = normalize_webdav_uri(raw_path)
+        pid, rpath = parse_webdav_uri(uri)
+        nfo_rpath = rpath if rpath.suffix.lower() == ".nfo" else rpath.with_suffix(".nfo")
+        parent_rpath = nfo_rpath.parent
+        stem = nfo_rpath.stem
+        nfo_path_str = str(format_webdav_uri(pid, nfo_rpath))
+
+        try:
+            async with webdav_registry.create_client(pid) as wd:
+                if has_field_patch and body.fields is not None:
+                    try:
+                        existing_xml = await wd.read_bytes(nfo_rpath)
+                        base_nfo = _parse_nfo_xml_bytes(existing_xml, nfo_path_str)
+                    except (WebDavError, ValueError):
+                        existing_xml = b"<movie/>"
+                        base_nfo = NfoData(nfo_path=nfo_path_str)
+                    merged = _merge_nfo_fields(base_nfo, body.fields)
+                    updated_xml = _update_nfo_xml_bytes(existing_xml, merged)
+                    await wd.write_bytes(nfo_rpath, updated_xml, ensure_parent=True)
+                    nfo_updated = True
+
+                if poster_bytes is not None or thumb_bytes is not None:
+                    entries = await wd.list_dir(parent_rpath)
+                    existing_names = {e.name for e in entries if not e.is_dir}
+                    if poster_bytes is not None:
+                        for fname in _select_image_targets(existing_names, stem, "poster"):
+                            target = parent_rpath / fname
+                            await wd.write_bytes(target, poster_bytes, ensure_parent=True)
+                            written_images.append(fname)
+                    if thumb_bytes is not None:
+                        for fname in _select_image_targets(existing_names, stem, "thumb"):
+                            target = parent_rpath / fname
+                            await wd.write_bytes(target, thumb_bytes, ensure_parent=True)
+                            written_images.append(fname)
+                        if body.sync_fanart_from_thumb:
+                            for fname in _select_image_targets(existing_names, stem, "fanart"):
+                                target = parent_rpath / fname
+                                await wd.write_bytes(target, thumb_bytes, ensure_parent=True)
+                                written_images.append(fname)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"写入远程 WebDAV 元数据/封面失败：{exc}")
+    else:
+        nfo_path = _resolve_nfo_path(raw_path)
+        parent_dir = nfo_path.parent
+        check_path_access(parent_dir, *get_allowed_media_dirs())
+        stem = nfo_path.stem
+        nfo_path_str = nfo_path.as_posix()
+        parent_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            if has_field_patch and body.fields is not None:
+                if nfo_path.is_file():
+                    existing_xml = nfo_path.read_bytes()
+                    try:
+                        base_nfo = _parse_nfo_xml_bytes(existing_xml, nfo_path_str)
+                    except ValueError:
+                        existing_xml = b"<movie/>"
+                        base_nfo = NfoData(nfo_path=nfo_path_str)
+                else:
+                    existing_xml = b"<movie/>"
+                    base_nfo = NfoData(nfo_path=nfo_path_str)
+                merged = _merge_nfo_fields(base_nfo, body.fields)
+                updated_xml = _update_nfo_xml_bytes(existing_xml, merged)
+                nfo_path.write_bytes(updated_xml)
+                nfo_updated = True
+
+            if poster_bytes is not None or thumb_bytes is not None:
+                existing_names = {f.name for f in parent_dir.iterdir() if f.is_file()}
+                if poster_bytes is not None:
+                    for fname in _select_image_targets(existing_names, stem, "poster"):
+                        (parent_dir / fname).write_bytes(poster_bytes)
+                        written_images.append(fname)
+                if thumb_bytes is not None:
+                    for fname in _select_image_targets(existing_names, stem, "thumb"):
+                        (parent_dir / fname).write_bytes(thumb_bytes)
+                        written_images.append(fname)
+                    if body.sync_fanart_from_thumb:
+                        for fname in _select_image_targets(existing_names, stem, "fanart"):
+                            (parent_dir / fname).write_bytes(thumb_bytes)
+                            written_images.append(fname)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"写入本地元数据/封面失败：{exc}")
+
+    written_images = list(dict.fromkeys(written_images))
+    emby_refreshed = False
+    emby_message = ""
+    if body.refresh_emby and str(manager.config.emby_url or "").strip() and (manager.config.api_key or "").strip():
+        emby_refreshed, emby_message = await refresh_emby_library()
+        if emby_refreshed:
+            server_signal.show_log_text(f"🔄 {emby_message}")
+
+    parts: list[str] = []
+    if nfo_updated:
+        parts.append("已更新 .nfo")
+    if written_images:
+        parts.append(f"已替换封面 ({', '.join(written_images)})")
+    if emby_refreshed:
+        parts.append("已通知 Emby/Jellyfin 刷新")
+    msg = "，".join(parts) if parts else "已完成应用"
+    server_signal.show_log_text(f"✨ 多源挑片应用完成：{nfo_path_str} -> {msg}")
+
+    return ApplySourceResponse(
+        nfo_updated=nfo_updated,
+        nfo_path=nfo_path_str,
+        written_images=written_images,
+        emby_refreshed=emby_refreshed,
+        emby_message=emby_message,
+        message=msg,
+    )
