@@ -859,7 +859,7 @@ function SettingsComponent() {
                 关于 MDCx
               </Typography>
               <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
-                飞牛原生浅色 Bento · 版本 2.2.2 与开源许可
+                飞牛原生浅色 Bento · 版本 2.2.3 与开源许可
               </Typography>
             </Box>
           </Box>

@@ -253,3 +253,62 @@ def test_import_invalid_content_returns_400(isolated_transfer_client):
     )
     assert resp.status_code == 400
     assert "无法识别" in resp.json()["detail"]
+
+
+def test_export_save_to_nas_and_reimport_from_source_path(isolated_transfer_client):
+    """导出直存 NAS backups 目录 -> /config/backups 可列出 -> 通过 source_path 一键重新导入。"""
+    client, headers, data_dir, _, _ = isolated_transfer_client
+
+    manager.config.thread_number = 25
+    manager.save()
+
+    r_exp = client.get(
+        "/api/v1/config/export",
+        headers=headers,
+        params={"mode": "bundle", "save_to_nas": "true"},
+    )
+    assert r_exp.status_code == 200, r_exp.text
+    exp = r_exp.json()
+    saved_path = Path(exp["saved_path"])
+    assert saved_path.is_file()
+    assert saved_path.parent == data_dir / "backups"
+
+    r_list = client.get("/api/v1/config/backups", headers=headers)
+    assert r_list.status_code == 200
+    names = [i["name"] for i in r_list.json()["items"]]
+    assert exp["filename"] in names
+
+    # 改掉当前配置，再用 source_path 直接从 NAS 文件还原
+    manager.config.thread_number = 5
+    manager.save()
+
+    r_imp = client.post(
+        "/api/v1/config/import",
+        headers=headers,
+        json={
+            "source_path": exp["saved_path"],
+            "target_mode": "overwrite",
+            "keep_local_paths": True,
+            "clear_external_proxy": True,
+        },
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    assert r_imp.json()["detected_format"] == "bundle"
+    assert manager.config.thread_number == 25
+
+
+def test_import_unmounted_host_path_gives_clear_guidance(isolated_transfer_client):
+    """粘贴未挂载宿主机路径（如 /vol1/1000/Docker/MDCx/data/config.json）时给出明确容器挂载指引。"""
+    client, headers, _, _, _ = isolated_transfer_client
+    resp = client.post(
+        "/api/v1/config/import",
+        headers=headers,
+        json={
+            "content": "/vol1/1000/Docker/MDCx/data/config.json",
+            "target_mode": "overwrite",
+        },
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "容器无法直接访问宿主机路径" in detail
+    assert "/media" in detail

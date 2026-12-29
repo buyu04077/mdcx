@@ -539,6 +539,8 @@ export async function apiClearHistory(): Promise<{ message: string }> {
 export interface ConfigExportResponse {
   filename: string;
   content_text: string;
+  saved_path: string;
+  host_hint: string;
   summary: {
     profile_name: string;
     mode: "config" | "bundle";
@@ -547,8 +549,22 @@ export interface ConfigExportResponse {
   };
 }
 
+export interface ConfigBackupItem {
+  name: string;
+  path: string;
+  size: number;
+  modified_at: string;
+  location: "backups" | "data";
+}
+
+export interface ConfigBackupsResponse {
+  backups_dir: string;
+  items: ConfigBackupItem[];
+}
+
 export interface ConfigImportPayload {
-  content: string;
+  content?: string;
+  source_path?: string;
   filename?: string;
   target_mode: "overwrite" | "new_profile";
   profile_name?: string;
@@ -573,10 +589,21 @@ export async function apiExportConfig(params: {
   mode: "config" | "bundle";
   include_webdav?: boolean;
   include_vpn?: boolean;
+  save_to_nas?: boolean;
 }): Promise<ConfigExportResponse> {
   const { data } = await client.get<Ok<ConfigExportResponse>, unknown, true>({
     url: "/api/v1/config/export",
     query: params,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiListConfigBackups(): Promise<ConfigBackupsResponse> {
+  const { data } = await client.get<Ok<ConfigBackupsResponse>, unknown, true>({
+    url: "/api/v1/config/backups",
     responseType: "json",
     security: API_SECURITY,
     throwOnError: true,
