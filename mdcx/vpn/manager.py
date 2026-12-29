@@ -18,7 +18,11 @@ import yaml
 
 from ..consts import DATA_ROOT, MAIN_PATH
 from ..signals import signal
-from .config_gen import build_runtime_config
+from .config_gen import (
+    JP_ONLY_DOMAIN_SUFFIXES,
+    RoutingMode,
+    build_runtime_config,
+)
 from .subscription import (
     SubscriptionUserInfo,
     classify_region,
@@ -32,14 +36,18 @@ DEFAULT_MIXED_PORT = int(os.environ.get("MDCX_VPN_PORT", "17890") or "17890")
 DEFAULT_CONTROLLER_PORT = int(os.environ.get("MDCX_VPN_API_PORT", "19090") or "19090")
 _RESERVED_PROXY_NAMES = frozenset({"DIRECT", "REJECT", "COMPATIBLE"})
 _MIHOMO_PROXY_INDEX_ERR_RE = re.compile(r"proxy\s+(\d+)\s+error", re.IGNORECASE)
+_JP_SITE_KEYS = frozenset({"dmm", "mgstage", "getchu", "xcity", "fc2", "faleno", "dahlia", "prestige"})
+_NON_JP_SITE_KEYS = frozenset({"javdb", "javbus", "airav_cc", "avsex", "javlibrary", "jav321", "theporndb"})
 
 
 @dataclass
 class VpnState:
     enabled: bool = False
+    routing_mode: RoutingMode = "global"
     subscription_url: str = ""
     subscription_name: str = ""
     selected_node: str = ""
+    jp_selected_node: str = ""
     format: str = ""
     nodes_meta: list[dict[str, Any]] = field(default_factory=list)
     userinfo: dict[str, Any] | None = None
@@ -49,9 +57,11 @@ class VpnState:
     def to_dict(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "routing_mode": self.routing_mode,
             "subscription_url": self.subscription_url,
             "subscription_name": self.subscription_name,
             "selected_node": self.selected_node,
+            "jp_selected_node": self.jp_selected_node,
             "format": self.format,
             "nodes_meta": self.nodes_meta,
             "userinfo": self.userinfo,
@@ -61,11 +71,15 @@ class VpnState:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> VpnState:
+        raw_mode = str(data.get("routing_mode") or "global")
+        mode: RoutingMode = "smart" if raw_mode == "smart" else "global"
         return cls(
             enabled=bool(data.get("enabled", False)),
+            routing_mode=mode,
             subscription_url=str(data.get("subscription_url") or ""),
             subscription_name=str(data.get("subscription_name") or ""),
             selected_node=str(data.get("selected_node") or ""),
+            jp_selected_node=str(data.get("jp_selected_node") or ""),
             format=str(data.get("format") or ""),
             nodes_meta=list(data.get("nodes_meta") or []),
             userinfo=data.get("userinfo") if isinstance(data.get("userinfo"), dict) else None,
@@ -236,11 +250,16 @@ class VpnManager:
             async with self._lock:
                 try:
                     await self._start_core_locked()
-                    if st.selected_node:
-                        await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
+                    await self._apply_active_selections_locked(ignore_missing=True)
                     refresh_runtime_clients()
-                    signal.show_net_info(f"🛡️ 已自动恢复内置代理（当前节点：{st.selected_node or '默认'}）")
+                    mode_tag = "智能分流" if st.routing_mode == "smart" else "全局代理"
+                    signal.show_net_info(
+                        f"🛡️ 已自动恢复内置代理（{mode_tag} · 主通道：{st.selected_node or '默认'}"
+                        + (f" · 日区：{st.jp_selected_node}" if st.routing_mode == "smart" and st.jp_selected_node else "")
+                        + "）"
+                    )
                 except Exception as exc:
+                    await self._stop_core_locked()
                     st.last_error = f"自动启动内置代理失败：{exc}"
                     self._save_state()
                     signal.show_net_info(f"⚠️ {st.last_error}")
@@ -328,11 +347,52 @@ class VpnManager:
         cleaned, _ = sanitize_clash_proxies(raw_list)
         return cleaned or None
 
+    def _collect_custom_routing_domains(self) -> tuple[list[str], list[str]]:
+        """从用户自定义站点镜像配置中提取额外分流域名，使自定义镜像站也自动命中智能分流规则。"""
+        extra_jp: list[str] = []
+        extra_default: list[str] = []
+        try:
+            site_configs = getattr(_get_manager().config, "site_configs", None) or {}
+            for site_key, site_cfg in site_configs.items():
+                custom_url = getattr(site_cfg, "custom_url", None)
+                if not custom_url:
+                    continue
+                host = (urllib.parse.urlsplit(str(custom_url)).hostname or "").strip().lower()
+                if not host:
+                    continue
+                key_str = str(getattr(site_key, "value", site_key)).lower()
+                if key_str in _JP_SITE_KEYS:
+                    extra_jp.append(host)
+                elif key_str in _NON_JP_SITE_KEYS:
+                    extra_default.append(host)
+        except Exception:
+            pass
+        return extra_jp, extra_default
+
+    def _pick_default_node_for_group(self, candidates: list[str], *, group: str) -> str:
+        real = [n for n in candidates if not is_info_placeholder_node(n)]
+        pool = real or candidates
+        if not pool:
+            return ""
+        if group == "JP_PROXY":
+            jp_nodes = [n for n in pool if classify_region(n)[0] == "JP"]
+            return jp_nodes[0] if jp_nodes else pool[0]
+        # 主通道在 smart 模式下优先挑非日节点，避免 JavDB 被日区拦截
+        if self.get_state().routing_mode == "smart":
+            non_jp = [n for n in pool if classify_region(n)[0] != "JP"]
+            if non_jp:
+                return non_jp[0]
+        return pool[0]
+
     async def _validate_and_prune_inline_proxies(
         self,
         binary: Path,
         proxies: list[dict[str, Any]],
         env: dict[str, str],
+        *,
+        routing_mode: RoutingMode = "global",
+        extra_jp: list[str] | None = None,
+        extra_default: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], list[str]]:
         """
         用 `mihomo -t` 预检 inline proxies；若订阅中混入个别不兼容节点（如旧格式/缺失字段），
@@ -349,6 +409,9 @@ class VpnManager:
                 secret=self._secret,
                 provider_filename=self.provider_file.name,
                 inline_proxies=working,
+                routing_mode=routing_mode,
+                extra_jp_domains=extra_jp,
+                extra_default_domains=extra_default,
             )
             self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
 
@@ -409,18 +472,31 @@ class VpnManager:
         self._secret = secrets.token_hex(24)
         self._recent_logs.clear()
 
+        st = self.get_state()
+        routing_mode: RoutingMode = st.routing_mode
+        extra_jp, extra_default = self._collect_custom_routing_domains()
         env = self._build_mihomo_env()
         inline_proxies = self._load_inline_clash_proxies()
         skipped_nodes: list[str] = []
 
         if inline_proxies:
-            inline_proxies, skipped_nodes = await self._validate_and_prune_inline_proxies(binary, inline_proxies, env)
+            inline_proxies, skipped_nodes = await self._validate_and_prune_inline_proxies(
+                binary,
+                inline_proxies,
+                env,
+                routing_mode=routing_mode,
+                extra_jp=extra_jp,
+                extra_default=extra_default,
+            )
             runtime_yaml = build_runtime_config(
                 mixed_port=self.mixed_port,
                 controller_port=self.controller_port,
                 secret=self._secret,
                 provider_filename=self.provider_file.name,
                 inline_proxies=inline_proxies,
+                routing_mode=routing_mode,
+                extra_jp_domains=extra_jp,
+                extra_default_domains=extra_default,
             )
             self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
             if skipped_nodes:
@@ -433,6 +509,9 @@ class VpnManager:
                 controller_port=self.controller_port,
                 secret=self._secret,
                 provider_filename=self.provider_file.name,
+                routing_mode=routing_mode,
+                extra_jp_domains=extra_jp,
+                extra_default_domains=extra_default,
             )
             self.runtime_config_file.write_text(runtime_yaml, encoding="utf-8")
 
@@ -525,16 +604,22 @@ class VpnManager:
                 return {}
             return resp.json()
 
-    async def _fetch_live_group_info(self) -> tuple[list[str], str, dict[str, dict[str, Any]]]:
+    async def _fetch_live_group_info(self, group_name: str = "PROXY") -> tuple[list[str], str, dict[str, dict[str, Any]]]:
         data = await self._controller_request("GET", "/proxies", timeout=5.0)
         proxies = data.get("proxies") or {}
-        group = proxies.get("PROXY") or {}
+        group = proxies.get(group_name) or {}
         node_names: list[str] = [str(n) for n in (group.get("all") or []) if str(n) not in _RESERVED_PROXY_NAMES]
         current_now = str(group.get("now") or "")
         return node_names, current_now, proxies
 
-    async def _apply_node_selection_locked(self, node_name: str, *, ignore_missing: bool = False) -> str:
-        node_names, current_now, _ = await self._fetch_live_group_info()
+    async def _apply_node_selection_locked(
+        self,
+        node_name: str,
+        *,
+        group: str = "PROXY",
+        ignore_missing: bool = False,
+    ) -> str:
+        node_names, current_now, _ = await self._fetch_live_group_info(group)
         if not node_names:
             tail = " | ".join(list(self._recent_logs)[-5:])
             extra = f"（内核日志：{tail}）" if tail else ""
@@ -544,18 +629,36 @@ class VpnManager:
         if target not in node_names:
             if not ignore_missing:
                 raise ValueError(f"未找到节点：{node_name}")
-            # 优先挑第一个非流量/到期提示的真实节点
-            real_candidates = [n for n in node_names if not is_info_placeholder_node(n)]
-            target = real_candidates[0] if real_candidates else node_names[0]
+            target = self._pick_default_node_for_group(node_names, group=group)
 
         if target != current_now:
-            await self._controller_request("PUT", "/proxies/PROXY", json_body={"name": target}, timeout=5.0)
+            encoded_group = urllib.parse.quote(group, safe="")
+            await self._controller_request("PUT", f"/proxies/{encoded_group}", json_body={"name": target}, timeout=5.0)
 
         st = self.get_state()
-        st.selected_node = target
+        if group == "JP_PROXY":
+            st.jp_selected_node = target
+        else:
+            st.selected_node = target
         st.last_error = ""
         self._save_state()
         return target
+
+    async def _apply_active_selections_locked(self, *, ignore_missing: bool = True) -> tuple[str, str]:
+        st = self.get_state()
+        main_sel = await self._apply_node_selection_locked(
+            st.selected_node,
+            group="PROXY",
+            ignore_missing=ignore_missing,
+        )
+        jp_sel = st.jp_selected_node
+        if st.routing_mode == "smart":
+            jp_sel = await self._apply_node_selection_locked(
+                st.jp_selected_node,
+                group="JP_PROXY",
+                ignore_missing=ignore_missing,
+            )
+        return main_sel, jp_sel
 
     async def import_subscription(
         self,
@@ -586,10 +689,13 @@ class VpnManager:
             st.last_error = ""
             self._delays.clear()
 
-            # 默认挑选第一个非信息占位节点
-            valid_names = [n.name for n in parsed.nodes if not n.is_info]
-            if st.selected_node not in {n.name for n in parsed.nodes}:
-                st.selected_node = valid_names[0] if valid_names else (parsed.nodes[0].name if parsed.nodes else "")
+            # 默认挑选第一个非信息占位节点（并为日区通道预挑日本节点）
+            all_node_names = [n.name for n in parsed.nodes]
+            all_name_set = set(all_node_names)
+            if st.selected_node not in all_name_set:
+                st.selected_node = self._pick_default_node_for_group(all_node_names, group="PROXY")
+            if st.jp_selected_node not in all_name_set:
+                st.jp_selected_node = self._pick_default_node_for_group(all_node_names, group="JP_PROXY")
 
             should_run = auto_enable or st.enabled
             if should_run:
@@ -598,10 +704,11 @@ class VpnManager:
                 if self.core_installed:
                     try:
                         await self._start_core_locked()
-                        selected = await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
+                        selected, jp_sel = await self._apply_active_selections_locked(ignore_missing=True)
                         refresh_runtime_clients()
                         signal.show_net_info(
-                            f"🛡️ 已导入订阅「{st.subscription_name}」（共 {len(parsed.nodes)} 个节点），当前节点：{selected}"
+                            f"🛡️ 已导入订阅「{st.subscription_name}」（共 {len(parsed.nodes)} 个节点），主通道：{selected}"
+                            + (f"，日区：{jp_sel}" if st.routing_mode == "smart" and jp_sel else "")
                         )
                     except Exception as exc:
                         await self._stop_core_locked()
@@ -641,8 +748,12 @@ class VpnManager:
                 self._save_state()
                 try:
                     await self._start_core_locked()
-                    selected = await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
-                    signal.show_net_info(f"🛡️ 内置代理已开启（仅本应用生效 · 当前节点：{selected}）")
+                    selected, jp_sel = await self._apply_active_selections_locked(ignore_missing=True)
+                    signal.show_net_info(
+                        f"🛡️ 内置代理已开启（仅本应用生效 · 主通道：{selected}"
+                        + (f" · 日区：{jp_sel}" if st.routing_mode == "smart" and jp_sel else "")
+                        + "）"
+                    )
                 except Exception as exc:
                     await self._stop_core_locked()
                     st.enabled = False
@@ -659,22 +770,90 @@ class VpnManager:
             refresh_runtime_clients()
         return await self.get_status_payload()
 
-    async def select_node(self, node_name: str) -> dict[str, Any]:
+    async def set_routing_mode(self, routing_mode: RoutingMode, *, auto_pick_nodes: bool = True) -> dict[str, Any]:
+        """切换代理分流模式：global（全局单节点）或 smart（DMM/片商走 JP_PROXY，JavDB/GitHub 等走 PROXY）。"""
+        mode: RoutingMode = "smart" if routing_mode == "smart" else "global"
         async with self._lock:
             st = self.get_state()
+            prev_mode = st.routing_mode
+            st.routing_mode = mode
+            st.last_error = ""
+
+            known_names = [str(m.get("name")) for m in st.nodes_meta if isinstance(m, dict) and m.get("name")]
+            if mode == "smart" and auto_pick_nodes and known_names:
+                # 若日区通道未选或当前选的非日本节点，自动补齐一个日本节点
+                if not st.jp_selected_node or st.jp_selected_node not in known_names or classify_region(st.jp_selected_node)[0] != "JP":
+                    st.jp_selected_node = self._pick_default_node_for_group(known_names, group="JP_PROXY")
+                # 若主通道当前选的是日本节点且存在非日节点，自动切到非日节点防 JavDB 拦截
+                if not st.selected_node or st.selected_node not in known_names or classify_region(st.selected_node)[0] == "JP":
+                    non_jp_default = self._pick_default_node_for_group(known_names, group="PROXY")
+                    if non_jp_default:
+                        st.selected_node = non_jp_default
+
+            self._save_state()
+
+            if self.is_running and prev_mode != mode:
+                try:
+                    await self._start_core_locked()
+                    main_sel, jp_sel = await self._apply_active_selections_locked(ignore_missing=True)
+                    refresh_runtime_clients()
+                    if mode == "smart":
+                        signal.show_net_info(
+                            f"🧭 已开启智能刮削分流：日区 DMM/片商 → {jp_sel} · 默认 JavDB → {main_sel}"
+                        )
+                    else:
+                        signal.show_net_info(f"🌐 已切回单节点全局转发：{main_sel}")
+                except Exception as exc:
+                    st.routing_mode = prev_mode
+                    st.last_error = str(exc)
+                    self._save_state()
+                    raise
+        return await self.get_status_payload()
+
+    async def select_node(self, node_name: str, *, group: str = "PROXY") -> dict[str, Any]:
+        target_group = "JP_PROXY" if group == "JP_PROXY" else "PROXY"
+        async with self._lock:
+            st = self.get_state()
+            if target_group == "JP_PROXY" and st.routing_mode != "smart":
+                st.routing_mode = "smart"
+                st.jp_selected_node = node_name
+                self._save_state()
+                if self.is_running:
+                    await self._start_core_locked()
+                    main_sel, jp_sel = await self._apply_active_selections_locked(ignore_missing=True)
+                    refresh_runtime_clients()
+                    signal.show_net_info(f"🧭 已自动开启智能分流并设置日区节点：{jp_sel}（主通道：{main_sel}）")
+                    return await self.get_status_payload()
+
             if not self.is_running:
                 if not self.provider_file.is_file():
                     raise ValueError("请先导入订阅链接。")
-                st.selected_node = node_name
+                if target_group == "JP_PROXY":
+                    st.jp_selected_node = node_name
+                else:
+                    st.selected_node = node_name
                 if self.core_installed:
                     st.enabled = True
                     st.last_error = ""
                     self._save_state()
                     try:
                         await self._start_core_locked()
-                        selected = await self._apply_node_selection_locked(node_name, ignore_missing=False)
+                        selected = await self._apply_node_selection_locked(
+                            node_name,
+                            group=target_group,
+                            ignore_missing=False,
+                        )
+                        if st.routing_mode == "smart":
+                            other_group = "PROXY" if target_group == "JP_PROXY" else "JP_PROXY"
+                            other_node = st.selected_node if other_group == "PROXY" else st.jp_selected_node
+                            await self._apply_node_selection_locked(
+                                other_node,
+                                group=other_group,
+                                ignore_missing=True,
+                            )
                         refresh_runtime_clients()
-                        signal.show_net_info(f"🛡️ 已开启内置代理并切换至节点：{selected}")
+                        label = "日区 DMM 通道" if target_group == "JP_PROXY" else "内置代理"
+                        signal.show_net_info(f"🛡️ 已开启{label}并切换至节点：{selected}")
                     except Exception as exc:
                         await self._stop_core_locked()
                         st.enabled = False
@@ -685,8 +864,13 @@ class VpnManager:
                 else:
                     self._save_state()
             else:
-                selected = await self._apply_node_selection_locked(node_name, ignore_missing=False)
-                signal.show_net_info(f"⚡ 已热切换内置代理节点：{selected}")
+                selected = await self._apply_node_selection_locked(
+                    node_name,
+                    group=target_group,
+                    ignore_missing=False,
+                )
+                label = "日区 DMM 通道" if target_group == "JP_PROXY" else "主通道"
+                signal.show_net_info(f"⚡ 已热切换{label}节点：{selected}")
         return await self.get_status_payload()
 
     async def test_delay(
@@ -758,6 +942,7 @@ class VpnManager:
         self,
         *,
         region: str | None = None,
+        group: str = "PROXY",
         test_url: str = DEFAULT_TEST_URL,
         timeout_ms: int = 5000,
     ) -> dict[str, Any]:
@@ -780,10 +965,65 @@ class VpnManager:
 
         candidates.sort(key=lambda x: x[0])
         best_ms, best_name = candidates[0]
-        payload = await self.select_node(best_name)
+        payload = await self.select_node(best_name, group=group)
         signal.show_net_info(f"🚀 已自动切换至最快节点：{best_name} ({best_ms}ms)")
         payload["best_node"] = best_name
         payload["best_delay_ms"] = best_ms
+        return payload
+
+    async def smart_auto_pair(
+        self,
+        *,
+        test_url: str = DEFAULT_TEST_URL,
+        timeout_ms: int = 5000,
+    ) -> dict[str, Any]:
+        """一键双通道测速配对：同时选出最快非日节点（主通道/JavDB）+ 最快日本节点（日区通道/DMM），并启用智能分流。"""
+        delays = await self.test_delay(test_url=test_url, timeout_ms=timeout_ms)
+        jp_candidates: list[tuple[int, str]] = []
+        non_jp_candidates: list[tuple[int, str]] = []
+        all_candidates: list[tuple[int, str]] = []
+
+        for name, ms in delays.items():
+            if ms is None or ms <= 0 or is_info_placeholder_node(name):
+                continue
+            all_candidates.append((ms, name))
+            if classify_region(name)[0] == "JP":
+                jp_candidates.append((ms, name))
+            else:
+                non_jp_candidates.append((ms, name))
+
+        if not all_candidates:
+            raise ValueError("测速后未发现任何可用节点，请检查网络或更新订阅。")
+
+        all_candidates.sort(key=lambda x: x[0])
+        jp_candidates.sort(key=lambda x: x[0])
+        non_jp_candidates.sort(key=lambda x: x[0])
+
+        best_main_ms, best_main = non_jp_candidates[0] if non_jp_candidates else all_candidates[0]
+        best_jp_ms, best_jp = jp_candidates[0] if jp_candidates else all_candidates[0]
+
+        async with self._lock:
+            st = self.get_state()
+            need_restart = st.routing_mode != "smart"
+            st.routing_mode = "smart"
+            st.selected_node = best_main
+            st.jp_selected_node = best_jp
+            self._save_state()
+
+            if need_restart and self.is_running:
+                await self._start_core_locked()
+            if self.is_running:
+                await self._apply_active_selections_locked(ignore_missing=True)
+                refresh_runtime_clients()
+
+        signal.show_net_info(
+            f"⚡ 智能分流双通道配对完成：主通道(JavDB) → {best_main} ({best_main_ms}ms) · 日区(DMM) → {best_jp} ({best_jp_ms}ms)"
+        )
+        payload = await self.get_status_payload()
+        payload["best_node"] = best_main
+        payload["best_delay_ms"] = best_main_ms
+        payload["best_jp_node"] = best_jp
+        payload["best_jp_delay_ms"] = best_jp_ms
         return payload
 
     async def clear_subscription(self) -> dict[str, Any]:
@@ -812,9 +1052,11 @@ class VpnManager:
                 provider_text = ""
         return {
             "enabled": st.enabled,
+            "routing_mode": st.routing_mode,
             "subscription_url": st.subscription_url,
             "subscription_name": st.subscription_name,
             "selected_node": st.selected_node,
+            "jp_selected_node": st.jp_selected_node,
             "format": st.format,
             "nodes_meta": st.nodes_meta,
             "userinfo": st.userinfo,
@@ -830,7 +1072,9 @@ class VpnManager:
         provider_text = str(snap.get("provider_text") or "").strip()
         sub_url = str(snap.get("subscription_url") or "").strip()
         want_enabled = bool(snap.get("enabled", False))
+        want_mode: RoutingMode = "smart" if str(snap.get("routing_mode") or "") == "smart" else "global"
         target_node = str(snap.get("selected_node") or "").strip()
+        target_jp_node = str(snap.get("jp_selected_node") or "").strip()
 
         if not provider_text and not sub_url:
             return False, None
@@ -850,6 +1094,7 @@ class VpnManager:
                 os.replace(tmp_provider, self.provider_file)
 
                 st = self.get_state()
+                st.routing_mode = want_mode
                 st.subscription_url = sub_url
                 st.subscription_name = str(snap.get("subscription_name") or parsed.subscription_name or "备份导入订阅")
                 st.format = parsed.format
@@ -857,12 +1102,18 @@ class VpnManager:
                 st.userinfo = snap.get("userinfo") if isinstance(snap.get("userinfo"), dict) else None
                 st.updated_at = str(snap.get("updated_at") or datetime.now().isoformat(timespec="seconds"))
                 st.last_error = ""
-                valid_names = [n.name for n in parsed.nodes if not n.is_info]
-                all_names = {n.name for n in parsed.nodes}
-                if target_node and target_node in all_names:
-                    st.selected_node = target_node
-                else:
-                    st.selected_node = valid_names[0] if valid_names else (parsed.nodes[0].name if parsed.nodes else "")
+                all_names_list = [n.name for n in parsed.nodes]
+                all_names = set(all_names_list)
+                st.selected_node = (
+                    target_node
+                    if target_node and target_node in all_names
+                    else self._pick_default_node_for_group(all_names_list, group="PROXY")
+                )
+                st.jp_selected_node = (
+                    target_jp_node
+                    if target_jp_node and target_jp_node in all_names
+                    else self._pick_default_node_for_group(all_names_list, group="JP_PROXY")
+                )
                 self._delays.clear()
 
                 if want_enabled and self.core_installed:
@@ -870,7 +1121,7 @@ class VpnManager:
                     self._save_state()
                     try:
                         await self._start_core_locked()
-                        await self._apply_node_selection_locked(st.selected_node, ignore_missing=True)
+                        await self._apply_active_selections_locked(ignore_missing=True)
                         refresh_runtime_clients()
                     except Exception as exc:
                         await self._stop_core_locked()
@@ -902,12 +1153,18 @@ class VpnManager:
         meta_by_name = {str(m.get("name")): m for m in st.nodes_meta if isinstance(m, dict) and m.get("name")}
         nodes: list[dict[str, Any]] = []
         active_node = st.selected_node
+        active_jp_node = st.jp_selected_node
 
         if self.is_running:
             try:
-                live_names, live_now, live_map = await self._fetch_live_group_info()
+                live_names, live_now, live_map = await self._fetch_live_group_info("PROXY")
                 if live_now:
                     active_node = live_now
+                if st.routing_mode == "smart":
+                    jp_group = live_map.get("JP_PROXY") or {}
+                    jp_now = str(jp_group.get("now") or "")
+                    if jp_now:
+                        active_jp_node = jp_now
                 for name in live_names:
                     meta = meta_by_name.get(name) or {}
                     live_item = live_map.get(name) or {}
@@ -934,6 +1191,7 @@ class VpnManager:
                             "is_info": bool(meta.get("is_info", is_info_placeholder_node(name))),
                             "delay_ms": delay_ms,
                             "selected": name == active_node,
+                            "selected_jp": st.routing_mode == "smart" and name == active_jp_node,
                         }
                     )
             except Exception as exc:
@@ -953,6 +1211,7 @@ class VpnManager:
                         "is_info": bool(meta.get("is_info", False)),
                         "delay_ms": self._delays.get(name),
                         "selected": name == active_node,
+                        "selected_jp": st.routing_mode == "smart" and name == active_jp_node,
                     }
                 )
 
@@ -971,6 +1230,7 @@ class VpnManager:
             "core_installed": self.core_installed,
             "running": self.is_running,
             "enabled": st.enabled,
+            "routing_mode": st.routing_mode,
             "proxy_mode": proxy_mode,
             "effective_proxy": effective_proxy,
             "local_only": True,
@@ -978,6 +1238,8 @@ class VpnManager:
             "subscription_url": st.subscription_url,
             "subscription_name": st.subscription_name,
             "selected_node": active_node,
+            "jp_selected_node": active_jp_node,
+            "jp_domain_count": len(JP_ONLY_DOMAIN_SUFFIXES),
             "format": st.format,
             "node_count": len(nodes),
             "nodes": nodes,

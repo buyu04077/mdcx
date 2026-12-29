@@ -6,6 +6,9 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 
 type Ok<T> = { 200: T };
 
+export type VpnRoutingMode = "global" | "smart";
+export type VpnChannelGroup = "PROXY" | "JP_PROXY";
+
 export interface VpnUserInfo {
   upload: number;
   download: number;
@@ -21,12 +24,14 @@ export interface VpnNodeItem {
   is_info: boolean;
   delay_ms: number | null;
   selected: boolean;
+  selected_jp?: boolean;
 }
 
 export interface VpnStatusResponse {
   core_installed: boolean;
   running: boolean;
   enabled: boolean;
+  routing_mode: VpnRoutingMode;
   proxy_mode: "builtin" | "manual" | "direct";
   effective_proxy: string | null;
   local_only: boolean;
@@ -34,6 +39,8 @@ export interface VpnStatusResponse {
   subscription_url: string;
   subscription_name: string;
   selected_node: string;
+  jp_selected_node: string;
+  jp_domain_count: number;
   format: string;
   node_count: number;
   nodes: VpnNodeItem[];
@@ -42,6 +49,8 @@ export interface VpnStatusResponse {
   last_error: string;
   best_node?: string;
   best_delay_ms?: number;
+  best_jp_node?: string;
+  best_jp_delay_ms?: number;
 }
 
 export interface VpnDelayResponse {
@@ -86,7 +95,6 @@ export async function apiImportVpnSubscription(body: {
 export async function apiRefreshVpnSubscription(): Promise<VpnStatusResponse> {
   const { data } = await client.post<Ok<VpnStatusResponse>, unknown, true>({
     url: "/api/v1/vpn/refresh",
-    responseType: "json",
     security: API_SECURITY,
     throwOnError: true,
   });
@@ -105,10 +113,25 @@ export async function apiToggleVpn(enabled: boolean): Promise<VpnStatusResponse>
   return data;
 }
 
-export async function apiSelectVpnNode(node: string): Promise<VpnStatusResponse> {
+export async function apiSetVpnRoutingMode(
+  routing_mode: VpnRoutingMode,
+  auto_pick_nodes = true,
+): Promise<VpnStatusResponse> {
+  const { data } = await client.post<Ok<VpnStatusResponse>, unknown, true>({
+    url: "/api/v1/vpn/routing",
+    body: { routing_mode, auto_pick_nodes },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiSelectVpnNode(node: string, group: VpnChannelGroup = "PROXY"): Promise<VpnStatusResponse> {
   const { data } = await client.post<Ok<VpnStatusResponse>, unknown, true>({
     url: "/api/v1/vpn/select",
-    body: { node },
+    body: { node, group },
     headers: JSON_HEADERS,
     responseType: "json",
     security: API_SECURITY,
@@ -135,11 +158,27 @@ export async function apiTestVpnDelay(body?: {
 
 export async function apiSelectFastestVpnNode(body?: {
   region?: string;
+  group?: VpnChannelGroup;
   test_url?: string;
   timeout_ms?: number;
 }): Promise<VpnStatusResponse> {
   const { data } = await client.post<Ok<VpnStatusResponse>, unknown, true>({
     url: "/api/v1/vpn/select-fastest",
+    body: body ?? {},
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiSmartPairVpnNodes(body?: {
+  test_url?: string;
+  timeout_ms?: number;
+}): Promise<VpnStatusResponse> {
+  const { data } = await client.post<Ok<VpnStatusResponse>, unknown, true>({
+    url: "/api/v1/vpn/smart-pair",
     body: body ?? {},
     headers: JSON_HEADERS,
     responseType: "json",

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
@@ -20,8 +20,17 @@ class VpnToggleRequest(BaseModel):
     enabled: bool = Field(..., description="是否开启内置代理")
 
 
+class VpnRoutingModeRequest(BaseModel):
+    routing_mode: Literal["global", "smart"] = Field(
+        ...,
+        description="global=全局单节点；smart=智能刮削分流（DMM/MGStage/片商走 JP_PROXY，JavDB/GitHub 等走 PROXY）",
+    )
+    auto_pick_nodes: bool = Field(default=True, description="切换至智能分流时自动匹配默认日本与非日节点")
+
+
 class VpnSelectNodeRequest(BaseModel):
     node: str = Field(..., min_length=1, description="目标节点名称")
+    group: Literal["PROXY", "JP_PROXY"] = Field(default="PROXY", description="目标策略组（PROXY 主通道 / JP_PROXY 日区通道）")
 
 
 class VpnTestDelayRequest(BaseModel):
@@ -32,6 +41,12 @@ class VpnTestDelayRequest(BaseModel):
 
 class VpnSelectFastestRequest(BaseModel):
     region: str | None = Field(default=None, description="可选地区过滤：ALL / JP / NON_JP / HK / TW / SG / US 等")
+    group: Literal["PROXY", "JP_PROXY"] = Field(default="PROXY", description="目标策略组")
+    test_url: str = Field(default="https://www.gstatic.com/generate_204")
+    timeout_ms: int = Field(default=5000, ge=1000, le=15000)
+
+
+class VpnSmartPairRequest(BaseModel):
     test_url: str = Field(default="https://www.gstatic.com/generate_204")
     timeout_ms: int = Field(default=5000, ge=1000, le=15000)
 
@@ -81,10 +96,22 @@ async def toggle_vpn(body: VpnToggleRequest) -> dict[str, Any]:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
 
 
-@router.post("/select", summary="热切换代理节点", operation_id="selectVpnNode")
+@router.post("/routing", summary="切换单节点全局模式或智能刮削分流模式", operation_id="setVpnRoutingMode")
+async def set_vpn_routing_mode(body: VpnRoutingModeRequest) -> dict[str, Any]:
+    try:
+        return await vpn_manager.set_routing_mode(body.routing_mode, auto_pick_nodes=body.auto_pick_nodes)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+
+
+@router.post("/select", summary="热切换代理节点（支持主通道与日区通道）", operation_id="selectVpnNode")
 async def select_vpn_node(body: VpnSelectNodeRequest) -> dict[str, Any]:
     try:
-        return await vpn_manager.select_node(body.node)
+        return await vpn_manager.select_node(body.node, group=body.group)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except RuntimeError as exc:
@@ -115,6 +142,23 @@ async def select_fastest_vpn_node(body: VpnSelectFastestRequest | None = None) -
     try:
         return await vpn_manager.select_fastest(
             region=payload.region,
+            group=payload.group,
+            test_url=payload.test_url,
+            timeout_ms=payload.timeout_ms,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc))
+
+
+@router.post("/smart-pair", summary="一键双通道测速配对（最快非日 + 最快日本）", operation_id="smartPairVpnNodes")
+async def smart_pair_vpn_nodes(body: VpnSmartPairRequest | None = None) -> dict[str, Any]:
+    payload = body or VpnSmartPairRequest()
+    try:
+        return await vpn_manager.smart_auto_pair(
             test_url=payload.test_url,
             timeout_ms=payload.timeout_ms,
         )

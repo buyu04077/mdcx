@@ -163,9 +163,12 @@ function WorkbenchPage() {
   const runningNow = isRunning || Boolean(statusQ.data?.running);
 
   const vpnRunning = Boolean(vpnQ.data?.running && vpnQ.data?.enabled);
+  const vpnSmart = Boolean(vpnRunning && vpnQ.data?.routing_mode === "smart");
   const activeVpnNode = vpnQ.data?.nodes?.find((n) => n.name === vpnQ.data?.selected_node);
   const vpnTitle = vpnRunning
-    ? vpnQ.data?.selected_node || "已连接"
+    ? vpnSmart
+      ? `${vpnQ.data?.selected_node || "主"} / ${vpnQ.data?.jp_selected_node || "日"}`
+      : vpnQ.data?.selected_node || "已连接"
     : vpnQ.data?.proxy_mode === "manual"
       ? "外部代理"
       : "点击一键导入";
@@ -515,9 +518,11 @@ function WorkbenchPage() {
               className="mono"
               label={
                 vpnRunning
-                  ? activeVpnNode?.delay_ms
-                    ? `${activeVpnNode.delay_ms}ms`
-                    : "运行中"
+                  ? vpnSmart
+                    ? "智能分流"
+                    : activeVpnNode?.delay_ms
+                      ? `${activeVpnNode.delay_ms}ms`
+                      : "运行中"
                   : "已关闭"
               }
               sx={{
@@ -531,7 +536,7 @@ function WorkbenchPage() {
           </Box>
           <Box sx={{ mt: 1.5, minWidth: 0 }}>
             <Typography variant="caption" color="text.disabled" sx={{ display: "block", fontSize: "0.7rem" }}>
-              内置私有代理
+              {vpnSmart ? "内置代理 · 双通道分流" : "内置私有代理"}
             </Typography>
             <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700, mt: 0.2 }}>
               {vpnTitle}

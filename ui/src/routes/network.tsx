@@ -271,6 +271,39 @@ function NetworkComponent() {
 
       {activeTab === "connectivity" && (
         <>
+          {/* Smart Routing Live Banner inside Site Connectivity Tab */}
+          {vpnQ.data?.running && vpnQ.data?.routing_mode === "smart" && (
+            <Paper
+              sx={{
+                px: 1.75,
+                py: 1.1,
+                borderRadius: "16px",
+                bgcolor: "rgba(5, 150, 105, 0.08)",
+                border: `1px solid rgba(5, 150, 105, 0.25)`,
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 0.75,
+              }}
+            >
+              <Chip
+                size="small"
+                label="智能分流生效中"
+                sx={{
+                  height: 22,
+                  fontSize: "0.68rem",
+                  fontWeight: 700,
+                  bgcolor: tokens.ok,
+                  color: "#ffffff",
+                }}
+              />
+              <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.73rem" }}>
+                日区(DMM/片商)：<strong>{vpnQ.data.jp_selected_node || "默认"}</strong> · 主通道(JavDB)：
+                <strong>{vpnQ.data.selected_node || "默认"}</strong>
+              </Typography>
+            </Paper>
+          )}
+
           {/* Quick Probe Actions */}
           <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
             <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>

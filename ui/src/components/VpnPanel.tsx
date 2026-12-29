@@ -24,9 +24,12 @@ import {
   apiRefreshVpnSubscription,
   apiSelectFastestVpnNode,
   apiSelectVpnNode,
+  apiSetVpnRoutingMode,
+  apiSmartPairVpnNodes,
   apiTestVpnDelay,
   apiToggleVpn,
   getVpnErrorMessage,
+  type VpnChannelGroup,
   type VpnNodeItem,
 } from "@/api/vpnApi";
 import {
@@ -34,6 +37,7 @@ import {
   GlobeIcon,
   LinkIcon,
   SearchIcon,
+  SparklesIcon,
   TrashIcon,
   ZapIcon,
 } from "@/components/ObsidianIcons";
@@ -99,6 +103,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
   const [hideInfoNodes, setHideInfoNodes] = useState(true);
   const [testingNode, setTestingNode] = useState<string | null>(null);
   const [localDelays, setLocalDelays] = useState<Record<string, number | null>>({});
+  const [editingGroup, setEditingGroup] = useState<VpnChannelGroup>("PROXY");
 
   const syncStatus = (next: Awaited<ReturnType<typeof apiGetVpnStatus>>) => {
     queryClient.setQueryData(["vpnStatus"], next);
@@ -143,11 +148,32 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
     },
   });
 
-  const selectMut = useMutation({
-    mutationFn: apiSelectVpnNode,
+  const routingMut = useMutation({
+    mutationFn: (mode: "global" | "smart") => apiSetVpnRoutingMode(mode, true),
     onSuccess: (data) => {
       syncStatus(data);
-      showSuccess(`已切换至节点：${data.selected_node}`);
+      if (data.routing_mode === "smart") {
+        showSuccess(`已开启智能刮削分流：日区(DMM) → ${data.jp_selected_node || "默认"} · 主通道(JavDB) → ${data.selected_node || "默认"}`);
+      } else {
+        setEditingGroup("PROXY");
+        showSuccess(`已切回单节点全局转发：${data.selected_node || "默认"}`);
+      }
+    },
+    onError: (err) => {
+      showError(`切换分流模式失败：${getVpnErrorMessage(err)}`);
+      queryClient.invalidateQueries({ queryKey: ["vpnStatus"] });
+    },
+  });
+
+  const selectMut = useMutation({
+    mutationFn: ({ node, group }: { node: string; group: VpnChannelGroup }) => apiSelectVpnNode(node, group),
+    onSuccess: (data, vars) => {
+      syncStatus(data);
+      if (vars.group === "JP_PROXY") {
+        showSuccess(`已切换日区(DMM/片商)节点：${data.jp_selected_node}`);
+      } else {
+        showSuccess(`已切换${data.routing_mode === "smart" ? "主通道(JavDB/通用)" : ""}节点：${data.selected_node}`);
+      }
     },
     onError: (err) => {
       showError(`切换节点失败：${getVpnErrorMessage(err)}`);
@@ -167,7 +193,8 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
   });
 
   const fastestMut = useMutation({
-    mutationFn: (region?: string) => apiSelectFastestVpnNode(region ? { region } : {}),
+    mutationFn: ({ region, group }: { region?: string; group?: VpnChannelGroup }) =>
+      apiSelectFastestVpnNode({ region, group }),
     onSuccess: (data) => {
       syncStatus(data);
       showSuccess(
@@ -179,11 +206,23 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
     onError: (err) => showError(`自动选节点失败：${getVpnErrorMessage(err)}`),
   });
 
+  const smartPairMut = useMutation({
+    mutationFn: () => apiSmartPairVpnNodes(),
+    onSuccess: (data) => {
+      syncStatus(data);
+      showSuccess(
+        `双通道配对完成：主通道 ${data.best_node || data.selected_node}${data.best_delay_ms ? ` (${data.best_delay_ms}ms)` : ""} · 日区 ${data.best_jp_node || data.jp_selected_node}${data.best_jp_delay_ms ? ` (${data.best_jp_delay_ms}ms)` : ""}`,
+      );
+    },
+    onError: (err) => showError(`智能双通道配对失败：${getVpnErrorMessage(err)}`),
+  });
+
   const clearMut = useMutation({
     mutationFn: apiClearVpnSubscription,
     onSuccess: (data) => {
       syncStatus(data);
       setLocalDelays({});
+      setEditingGroup("PROXY");
       setShowImportBox(true);
       showSuccess("已清空内置代理订阅");
     },
@@ -192,6 +231,8 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
 
   const status = vpnQ.data;
   const hasNodes = Boolean(status && status.node_count > 0);
+  const isSmart = status?.routing_mode === "smart";
+  const activeChannel: VpnChannelGroup = isSmart ? editingGroup : "PROXY";
   const importVisible = showImportBox || !hasNodes;
 
   const nodesWithDelay: VpnNodeItem[] = useMemo(() => {
@@ -201,6 +242,14 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
       delay_ms: n.name in localDelays ? localDelays[n.name] : n.delay_ms,
     }));
   }, [status?.nodes, localDelays]);
+
+  const nodeDelayByName = useMemo(() => {
+    const map: Record<string, number | null> = {};
+    for (const n of nodesWithDelay) {
+      map[n.name] = n.delay_ms;
+    }
+    return map;
+  }, [nodesWithDelay]);
 
   const regionCounts = useMemo(() => {
     const map: Record<string, number> = { ALL: 0 };
@@ -263,7 +312,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
     }
   };
 
-  const getDelayColor = (ms: number | null) => {
+  const getDelayColor = (ms: number | null | undefined) => {
     if (ms === null || ms === undefined) return "text.disabled";
     if (ms <= 0) return tokens.err;
     if (ms < 180) return tokens.ok;
@@ -283,9 +332,14 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
     );
   }
 
+  const mainNodeName = status?.selected_node || "未选择";
+  const jpNodeName = status?.jp_selected_node || "未选择";
+  const mainNodeDelay = status?.selected_node ? nodeDelayByName[status.selected_node] : null;
+  const jpNodeDelay = status?.jp_selected_node ? nodeDelayByName[status.jp_selected_node] : null;
+
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
-      {/* Scheme A: Clean White Hero VPN Card */}
+      {/* 1. Scheme A: Clean White Hero VPN Card */}
       <Paper sx={{ p: 2.25, borderRadius: "22px", display: "flex", flexDirection: "column", gap: 1.5 }}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.5 }}>
           <Box sx={{ minWidth: 0 }}>
@@ -312,6 +366,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
               color: status?.enabled ? "#ffffff" : "text.secondary",
               "&:hover": {
                 bgcolor: status?.enabled ? tokens.ok : tokens.borderStrong,
+                color: status?.enabled ? "#ffffff" : "text.primary",
                 opacity: 0.92,
               },
             }}
@@ -475,7 +530,175 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
         )}
       </Paper>
 
-      {/* Scheme A: Clean Wrapping Filter Pills + Quick Speed Test (ZERO HORIZONTAL SCROLLBAR!) */}
+      {/* 2. Scheme A: Smart Scraping Split-Routing Card (DMM/Studios -> JP_PROXY, JavDB/GitHub -> PROXY) */}
+      {hasNodes && status && (
+        <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.35 }}>
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.85, minWidth: 0 }}>
+              <Box
+                sx={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: "10px",
+                  bgcolor: isSmart ? tokens.active : tokens.surfaceSubtle,
+                  color: isSmart ? tokens.accent : "text.secondary",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <SparklesIcon sx={{ fontSize: 16 }} />
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+                  智能刮削分流
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.15 }}>
+                  {isSmart
+                    ? `DMM / MGStage / ${status.jp_domain_count || 37} 个日区站走日区 · JavDB / GitHub 走主通道`
+                    : "开启后 DMM/片商自动走日本节点，JavDB 走非日节点，无需手动来回切换"}
+                </Typography>
+              </Box>
+            </Box>
+
+            <Switch
+              checked={isSmart}
+              disabled={routingMut.isPending}
+              onChange={(_, checked) => routingMut.mutate(checked ? "smart" : "global")}
+            />
+          </Box>
+
+          {isSmart && (
+            <>
+              {/* Dual-Channel Bento Slots */}
+              <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1 }}>
+                {/* Main Channel Slot: PROXY */}
+                <Box
+                  onClick={() => {
+                    setEditingGroup("PROXY");
+                    if (regionFilter === "JP") setRegionFilter("ALL");
+                  }}
+                  sx={{
+                    p: 1.35,
+                    borderRadius: "14px",
+                    cursor: "pointer",
+                    border: editingGroup === "PROXY" ? `2px solid ${tokens.accent}` : `1px solid ${tokens.border}`,
+                    bgcolor: editingGroup === "PROXY" ? tokens.active : tokens.surfaceSubtle,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 0.45,
+                    minWidth: 0,
+                  }}
+                >
+                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 0.5 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, color: tokens.accent, fontSize: "0.7rem" }}>
+                      主通道 · JavDB
+                    </Typography>
+                    {editingGroup === "PROXY" && (
+                      <Chip
+                        size="small"
+                        label="选点中"
+                        sx={{
+                          height: 18,
+                          fontSize: "0.62rem",
+                          fontWeight: 700,
+                          bgcolor: tokens.accent,
+                          color: "#ffffff",
+                          "& .MuiChip-label": { px: 0.65 },
+                        }}
+                      />
+                    )}
+                  </Box>
+                  <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.8rem" }}>
+                    {mainNodeName}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    className="mono tabular-nums"
+                    sx={{ fontSize: "0.7rem", fontWeight: 600, color: getDelayColor(mainNodeDelay) }}
+                  >
+                    {mainNodeDelay && mainNodeDelay > 0 ? `${mainNodeDelay}ms` : "点此切换主节点"}
+                  </Typography>
+                </Box>
+
+                {/* Japan Channel Slot: JP_PROXY */}
+                <Box
+                  onClick={() => {
+                    setEditingGroup("JP_PROXY");
+                    if ((regionCounts.JP ?? 0) > 0) setRegionFilter("JP");
+                  }}
+                  sx={{
+                    p: 1.35,
+                    borderRadius: "14px",
+                    cursor: "pointer",
+                    border: editingGroup === "JP_PROXY" ? `2px solid ${tokens.ok}` : `1px solid ${tokens.border}`,
+                    bgcolor:
+                      editingGroup === "JP_PROXY" ? "rgba(5, 150, 105, 0.1)" : tokens.surfaceSubtle,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 0.45,
+                    minWidth: 0,
+                  }}
+                >
+                  <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 0.5 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, color: tokens.ok, fontSize: "0.7rem" }}>
+                      日区 · DMM/片商
+                    </Typography>
+                    {editingGroup === "JP_PROXY" && (
+                      <Chip
+                        size="small"
+                        label="选点中"
+                        sx={{
+                          height: 18,
+                          fontSize: "0.62rem",
+                          fontWeight: 700,
+                          bgcolor: tokens.ok,
+                          color: "#ffffff",
+                          "& .MuiChip-label": { px: 0.65 },
+                        }}
+                      />
+                    )}
+                  </Box>
+                  <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.8rem" }}>
+                    {jpNodeName}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    className="mono tabular-nums"
+                    sx={{ fontSize: "0.7rem", fontWeight: 600, color: getDelayColor(jpNodeDelay) }}
+                  >
+                    {jpNodeDelay && jpNodeDelay > 0 ? `${jpNodeDelay}ms` : "点此切换日区节点"}
+                  </Typography>
+                </Box>
+              </Box>
+
+              {/* One-Tap Smart Dual-Channel Auto-Pair */}
+              <Button
+                fullWidth
+                size="small"
+                variant="contained"
+                disabled={!status.running || smartPairMut.isPending}
+                startIcon={
+                  smartPairMut.isPending ? (
+                    <CircularProgress size={13} color="inherit" />
+                  ) : (
+                    <ZapIcon sx={{ fontSize: 14 }} />
+                  )
+                }
+                onClick={() => smartPairMut.mutate()}
+                sx={{ borderRadius: "12px", py: 0.85, fontWeight: 700 }}
+              >
+                {smartPairMut.isPending
+                  ? "正在全量测速并配对双通道..."
+                  : "一键双通道测速配对（最快非日 + 最快日本）"}
+              </Button>
+            </>
+          )}
+        </Paper>
+      )}
+
+      {/* 3. Scheme A: Clean Wrapping Filter Pills + Quick Speed Test (ZERO HORIZONTAL SCROLLBAR!) */}
       {hasNodes && (
         <>
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.85, alignItems: "center" }}>
@@ -522,7 +745,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
               size="small"
               variant="outlined"
               disabled={!status?.running || fastestMut.isPending}
-              onClick={() => fastestMut.mutate(undefined)}
+              onClick={() => fastestMut.mutate({ group: activeChannel })}
               sx={{ borderRadius: 999, bgcolor: tokens.surface }}
             >
               自动最快
@@ -532,7 +755,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
                 size="small"
                 variant="outlined"
                 disabled={!status?.running || fastestMut.isPending}
-                onClick={() => fastestMut.mutate("JP")}
+                onClick={() => fastestMut.mutate({ region: "JP", group: isSmart ? "JP_PROXY" : "PROXY" })}
                 sx={{ borderRadius: 999, bgcolor: tokens.surface }}
               >
                 最快日本
@@ -542,7 +765,7 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
               size="small"
               variant="outlined"
               disabled={!status?.running || fastestMut.isPending}
-              onClick={() => fastestMut.mutate("NON_JP")}
+              onClick={() => fastestMut.mutate({ region: "NON_JP", group: "PROXY" })}
               sx={{ borderRadius: 999, bgcolor: tokens.surface }}
             >
               最快非日本
@@ -585,6 +808,24 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
             />
           </Box>
 
+          {isSmart && (
+            <Typography
+              variant="caption"
+              sx={{
+                px: 1.25,
+                py: 0.65,
+                borderRadius: "10px",
+                bgcolor: editingGroup === "JP_PROXY" ? "rgba(5, 150, 105, 0.1)" : tokens.active,
+                color: editingGroup === "JP_PROXY" ? tokens.ok : tokens.accent,
+                fontWeight: 600,
+              }}
+            >
+              {editingGroup === "JP_PROXY"
+                ? "当前点选下方节点 → 设为「日区通道 (DMM / MGStage / 片商)」"
+                : "当前点选下方节点 → 设为「主通道 (JavDB / JavBus / GitHub)」"}
+            </Typography>
+          )}
+
           {/* Scheme A: Crisp White Rounded Node Cards */}
           {filteredNodes.length === 0 ? (
             <Paper sx={{ p: 4, textAlign: "center", borderRadius: "20px" }}>
@@ -595,20 +836,27 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
           ) : (
             <Box sx={{ display: "flex", flexDirection: "column", gap: 1.15 }}>
               {filteredNodes.map((node) => {
-                const isSelected = node.selected || node.name === status?.selected_node;
+                const isMainSelected = node.selected || node.name === status?.selected_node;
+                const isJpSelected = isSmart && (Boolean(node.selected_jp) || node.name === status?.jp_selected_node);
+                const isActiveTarget = activeChannel === "JP_PROXY" ? isJpSelected : isMainSelected;
+                const highlightColor = activeChannel === "JP_PROXY" ? tokens.ok : tokens.accent;
                 const isBusy = testingNode === node.name;
                 return (
                   <Paper
                     key={node.name}
                     onClick={() => {
-                      if (!selectMut.isPending) selectMut.mutate(node.name);
+                      if (!selectMut.isPending) selectMut.mutate({ node: node.name, group: activeChannel });
                     }}
                     sx={{
                       p: 1.65,
                       borderRadius: "18px",
                       cursor: "pointer",
-                      border: isSelected ? `2px solid ${tokens.accent}` : `1px solid ${tokens.border}`,
-                      bgcolor: isSelected ? tokens.active : tokens.surface,
+                      border: isActiveTarget ? `2px solid ${highlightColor}` : `1px solid ${tokens.border}`,
+                      bgcolor: isActiveTarget
+                        ? activeChannel === "JP_PROXY"
+                          ? "rgba(5, 150, 105, 0.08)"
+                          : tokens.active
+                        : tokens.surface,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
@@ -618,19 +866,50 @@ export function VpnPanel({ onGoConnectivity }: VpnPanelProps) {
                   >
                     <Box sx={{ minWidth: 0, flex: 1 }}>
                       <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-                        {isSelected && <CheckIcon sx={{ fontSize: 15, color: tokens.accent, flexShrink: 0 }} />}
+                        {isActiveTarget && (
+                          <CheckIcon sx={{ fontSize: 15, color: highlightColor, flexShrink: 0 }} />
+                        )}
                         <Typography variant="body2" noWrap sx={{ fontWeight: 700, fontSize: "0.86rem" }}>
                           {node.name}
                         </Typography>
                       </Box>
-                      <Typography variant="caption" color="text.disabled" sx={{ display: "block", mt: 0.3 }}>
-                        <Box component="span" className="mono" sx={{ fontWeight: 600 }}>
-                          {node.protocol.toUpperCase()}
-                        </Box>
-                        {" · "}
-                        {node.region_label}
-                        {isSelected ? " · 当前使用" : ""}
-                      </Typography>
+                      <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.65, mt: 0.35 }}>
+                        <Typography variant="caption" color="text.disabled">
+                          <Box component="span" className="mono" sx={{ fontWeight: 600 }}>
+                            {node.protocol.toUpperCase()}
+                          </Box>
+                          {" · "}
+                          {node.region_label}
+                        </Typography>
+                        {isMainSelected && (
+                          <Chip
+                            size="small"
+                            label={isSmart ? "主通道" : "当前使用"}
+                            sx={{
+                              height: 18,
+                              fontSize: "0.64rem",
+                              fontWeight: 700,
+                              bgcolor: tokens.active,
+                              color: tokens.accent,
+                              "& .MuiChip-label": { px: 0.7 },
+                            }}
+                          />
+                        )}
+                        {isJpSelected && (
+                          <Chip
+                            size="small"
+                            label="日区 DMM"
+                            sx={{
+                              height: 18,
+                              fontSize: "0.64rem",
+                              fontWeight: 700,
+                              bgcolor: "rgba(5, 150, 105, 0.14)",
+                              color: tokens.ok,
+                              "& .MuiChip-label": { px: 0.7 },
+                            }}
+                          />
+                        )}
+                      </Box>
                     </Box>
 
                     <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, flexShrink: 0 }}>

@@ -461,3 +461,117 @@ async def test_vpn_manager_toggle_failure_stops_leaked_process(tmp_path: Path):
             await mgr.set_enabled(True)
         assert stop_mock.await_count == 1
         assert mgr.get_state().enabled is False
+
+
+def test_runtime_config_smart_routing_splits_jp_and_default_domains():
+    """智能分流模式必须生成 PROXY + JP_PROXY 双组，局域网直连最高优先，DMM/片商走 JP_PROXY，JavDB 走 PROXY。"""
+    proxies = [
+        {"name": "HK-Fast", "type": "trojan", "server": "hk.example.com", "port": 443, "password": "x"},
+        {"name": "JP-Tokyo", "type": "trojan", "server": "jp.example.com", "port": 443, "password": "y"},
+    ]
+    text = build_runtime_config(
+        mixed_port=17890,
+        controller_port=19090,
+        secret="sec",
+        inline_proxies=proxies,
+        routing_mode="smart",
+        extra_jp_domains=["mirror-dmm.example.jp"],
+        extra_default_domains=["javdb521.com"],
+    )
+    cfg = yaml.safe_load(text)
+    group_names = [g["name"] for g in cfg["proxy-groups"]]
+    assert group_names == ["PROXY", "JP_PROXY"]
+    assert cfg["proxy-groups"][1]["proxies"] == ["HK-Fast", "JP-Tokyo"]
+
+    rules = cfg["rules"]
+    assert rules[0] == "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve"
+    assert "DOMAIN-SUFFIX,dmm.co.jp,JP_PROXY" in rules
+    assert "DOMAIN-SUFFIX,mgstage.com,JP_PROXY" in rules
+    assert "DOMAIN-SUFFIX,moodyz.com,JP_PROXY" in rules
+    assert "DOMAIN-SUFFIX,mirror-dmm.example.jp,JP_PROXY" in rules
+    assert "DOMAIN-SUFFIX,javdb.com,PROXY" in rules
+    assert "DOMAIN-SUFFIX,javdb521.com,PROXY" in rules
+    assert rules[-1] == "MATCH,PROXY"
+
+
+@pytest.mark.asyncio
+async def test_vpn_manager_smart_routing_dual_channel_and_auto_pair(tmp_path: Path):
+    """验证切换智能分流自动选区、热切 JP_PROXY 通道及一键双通道测速配对。"""
+    mgr = VpnManager(data_dir=tmp_path / "vpn")
+    raw_uris = "\n".join(
+        [
+            "vless://u@jp1.com:443#JP-Slow",
+            "vless://u@jp2.com:443#JP-Fast",
+            "trojan://u@hk1.com:443#HK-Slow",
+            "trojan://u@sg1.com:443#SG-Fast",
+        ]
+    )
+    with patch("mdcx.vpn.manager.find_mihomo_binary", return_value=None):
+        await mgr.import_subscription(raw_uris, auto_enable=False)
+
+    # 切到智能分流时自动将主通道设为非日、日区通道设为日本
+    st_smart = await mgr.set_routing_mode("smart", auto_pick_nodes=True)
+    assert st_smart["routing_mode"] == "smart"
+    assert st_smart["selected_node"] in ("HK-Slow", "SG-Fast")
+    assert st_smart["jp_selected_node"] in ("JP-Slow", "JP-Fast")
+
+    # 模拟运行态热切换 JP_PROXY 与一键双通道测速配对
+    mock_proc = AsyncMock()
+    mock_proc.returncode = None
+    mgr._proc = mock_proc
+    put_calls: list[tuple[str, str]] = []
+
+    async def fake_controller(method: str, path: str, **kwargs):
+        if method == "GET" and path == "/proxies":
+            st = mgr.get_state()
+            all_nodes = ["JP-Slow", "JP-Fast", "HK-Slow", "SG-Fast"]
+            return {
+                "proxies": {
+                    "PROXY": {"all": all_nodes, "now": st.selected_node},
+                    "JP_PROXY": {"all": all_nodes, "now": st.jp_selected_node},
+                    "JP-Slow": {"type": "Vless", "history": []},
+                    "JP-Fast": {"type": "Vless", "history": []},
+                    "HK-Slow": {"type": "Trojan", "history": []},
+                    "SG-Fast": {"type": "Trojan", "history": []},
+                }
+            }
+        if method == "GET" and path == "/group/PROXY/delay":
+            return {"JP-Slow": 210, "JP-Fast": 48, "HK-Slow": 130, "SG-Fast": 32}
+        if method == "PUT":
+            put_calls.append((path, kwargs.get("json_body", {}).get("name", "")))
+            return {}
+        return {}
+
+    with (
+        patch.object(mgr, "_controller_request", side_effect=fake_controller),
+        patch("mdcx.vpn.manager.refresh_runtime_clients"),
+    ):
+        res_jp = await mgr.select_node("JP-Fast", group="JP_PROXY")
+        assert res_jp["jp_selected_node"] == "JP-Fast"
+        assert ("/proxies/JP_PROXY", "JP-Fast") in put_calls
+
+        pair_res = await mgr.smart_auto_pair()
+        assert pair_res["routing_mode"] == "smart"
+        assert pair_res["best_node"] == "SG-Fast"
+        assert pair_res["best_delay_ms"] == 32
+        assert pair_res["best_jp_node"] == "JP-Fast"
+        assert pair_res["best_jp_delay_ms"] == 48
+        assert pair_res["selected_node"] == "SG-Fast"
+        assert pair_res["jp_selected_node"] == "JP-Fast"
+
+        # 导出并还原迁移快照，验证智能分流模式与双通道节点全部保留
+        snap = mgr.export_bundle_snapshot()
+        assert snap is not None
+        assert snap["routing_mode"] == "smart"
+        assert snap["jp_selected_node"] == "JP-Fast"
+
+        mgr2 = VpnManager(data_dir=tmp_path / "vpn_restored")
+        with patch("mdcx.vpn.manager.find_mihomo_binary", return_value=None):
+            ok, warn = await mgr2.restore_bundle_snapshot(snap)
+        assert ok is True
+        assert warn is None
+        assert mgr2.get_state().routing_mode == "smart"
+        assert mgr2.get_state().selected_node == "SG-Fast"
+        assert mgr2.get_state().jp_selected_node == "JP-Fast"
+
+    mgr._proc = None
