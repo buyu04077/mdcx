@@ -92,6 +92,16 @@ export function FileBrowser({
     enabled: showStorageSwitcher,
   });
 
+  const localRoots = rootsQ.data?.local_roots || [];
+  const webdavRoots = (rootsQ.data?.webdav_roots || []).filter((r) => r.enabled);
+
+  // 当默认初始路径为 "." 时，自动切换到首个已授权存储根路径，方便面包屑与存储源高亮对齐
+  useEffect(() => {
+    if (path === "." && localRoots.length > 0) {
+      setPath(localRoots[0].path);
+    }
+  }, [path, localRoots]);
+
   const { data, error, isLoading, refetch } = useQuery({
     queryKey: ["filesList", path],
     queryFn: () => apiListFilesUnified(path),
@@ -161,9 +171,6 @@ export function FileBrowser({
     }
   };
 
-  const localRoots = rootsQ.data?.local_roots || [];
-  const webdavRoots = (rootsQ.data?.webdav_roots || []).filter((r) => r.enabled);
-
   return (
     <Paper sx={{ p: 2, width: "100%" }}>
       {showStorageSwitcher && (localRoots.length > 0 || webdavRoots.length > 0) && (
@@ -172,7 +179,9 @@ export function FileBrowser({
             存储源:
           </Typography>
           {localRoots.map((root) => {
-            const active = !isWebDav && path.replace(/\\/g, "/").startsWith(root.path.replace(/\\/g, "/"));
+            const normPath = path.replace(/\\/g, "/").replace(/\/+$/, "");
+            const normRoot = root.path.replace(/\\/g, "/").replace(/\/+$/, "");
+            const active = !isWebDav && (normPath === normRoot || normPath.startsWith(`${normRoot}/`));
             return (
               <Chip
                 key={root.id}
@@ -294,7 +303,7 @@ export function FileBrowser({
         </Alert>
       )}
 
-      {total && total > items.length && (
+      {Boolean(total && total > items.length) && (
         <Alert severity="warning" sx={{ mb: 1.5 }}>
           文件过多，仅显示前 1000 项，共 {total} 项。
         </Alert>
@@ -312,10 +321,15 @@ export function FileBrowser({
           }}
         >
           {items.length === 0 ? (
-            <Box sx={{ py: 4, textAlign: "center" }}>
-              <Typography variant="caption" color="text.disabled">
+            <Box sx={{ py: 4, px: 2, textAlign: "center" }}>
+              <Typography variant="caption" color="text.disabled" sx={{ display: "block" }}>
                 当前目录为空
               </Typography>
+              {path === "/media" && (
+                <Typography variant="caption" color="text.disabled" sx={{ display: "block", mt: 0.5, fontSize: "0.7rem" }}>
+                  若已在飞牛应用中心授权其他文件夹，请重启一次 MDCx 后在上方「存储源」点击切换
+                </Typography>
+              )}
             </Box>
           ) : (
             items.map((item) => {

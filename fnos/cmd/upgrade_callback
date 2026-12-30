@@ -1,5 +1,5 @@
 #!/bin/bash
-
-### 升级后回调
-
+### 升级后回调：核对已授权目录挂载并按需刷新容器
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+bash "${SCRIPT_DIR}/sync_mounts.sh" --recreate || true
 exit 0

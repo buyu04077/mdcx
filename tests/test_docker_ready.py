@@ -195,7 +195,8 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
 
     entrypoint = (REPO_ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     assert entrypoint.startswith("#!/bin/sh")
-    assert 'exec gosu "$PUID:$PGID"' in entrypoint
+    assert 'exec gosu "$RUN_USER"' in entrypoint
+    assert "EXTRA_GIDS" in entrypoint
     assert 'chown -R "$PUID:$PGID" "$MDCX_DATA_DIR"' in entrypoint
 
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
@@ -225,6 +226,7 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
 
     for script_name in (
         "main",
+        "sync_mounts.sh",
         "install_init",
         "install_callback",
         "uninstall_init",
@@ -235,6 +237,9 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
         "config_callback",
     ):
         assert (fnos_dir / "cmd" / script_name).is_file(), f"missing fnos/cmd/{script_name}"
+    sync_script = (fnos_dir / "cmd" / "sync_mounts.sh").read_text(encoding="utf-8")
+    assert "TRIM_DATA_ACCESSIBLE_PATHS" in sync_script
+    assert "MDCX_SAFE_DIRS" in sync_script
 
     wizard = json.loads((fnos_dir / "wizard" / "install").read_text(encoding="utf-8"))
     assert len(wizard) >= 2

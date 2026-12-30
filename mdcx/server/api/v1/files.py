@@ -193,15 +193,26 @@ def _handle_webdav_exception(e: Exception) -> HTTPException:
 
 @router.get("/roots", summary="获取本地与 WebDAV 存储根列表", operation_id="listStorageRoots")
 async def list_storage_roots() -> StorageRootsResponse:
-    local_roots = [
-        StorageRootItem(
-            id=f"local-{idx}",
-            name=d.name or d.as_posix(),
-            kind="local",
-            path=d.as_posix(),
+    base_counts: dict[str, int] = {}
+    for d in SAFE_DIRS:
+        bn = d.name or d.as_posix()
+        base_counts[bn] = base_counts.get(bn, 0) + 1
+
+    local_roots = []
+    for idx, d in enumerate(SAFE_DIRS):
+        bn = d.name or d.as_posix()
+        if base_counts.get(bn, 0) > 1 and d.parent and d.parent.name:
+            display = f"{d.parent.name}/{bn}"
+        else:
+            display = bn
+        local_roots.append(
+            StorageRootItem(
+                id=f"local-{idx}",
+                name=display,
+                kind="local",
+                path=d.as_posix(),
+            )
         )
-        for idx, d in enumerate(SAFE_DIRS)
-    ]
     profiles = webdav_registry.list_public_profiles()
     webdav_roots = [
         StorageRootItem(

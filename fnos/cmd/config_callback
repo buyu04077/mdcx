@@ -1,9 +1,5 @@
 #!/bin/bash
-
-### 配置变更后回调：若修改了端口则同步更新桌面/手机 App 入口端口
-
-if [ -n "${MDCX_PORT:-}" ] && [ -n "${TRIM_APPDEST:-}" ] && [ -f "${TRIM_APPDEST}/ui/config" ]; then
-    sed -i "s/\"port\": \"[0-9]*\"/\"port\": \"${MDCX_PORT}\"/" "${TRIM_APPDEST}/ui/config" 2>/dev/null || true
-fi
-
+### 配置/文件夹权限变更后回调：动态更新挂载卷并按需重建容器
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+bash "${SCRIPT_DIR}/sync_mounts.sh" --recreate || true
 exit 0

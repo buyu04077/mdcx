@@ -39,13 +39,31 @@ if [ "$(id -u)" = "0" ] && [ "$PUID" != "0" ]; then
   if ! getent group "$PGID" >/dev/null 2>&1; then
     groupadd -g "$PGID" mdcx 2>/dev/null || true
   fi
-  if ! getent passwd "$PUID" >/dev/null 2>&1; then
+  RUN_USER="$(getent passwd "$PUID" | cut -d: -f1 || true)"
+  if [ -z "$RUN_USER" ]; then
     useradd -u "$PUID" -g "$PGID" -d "$MDCX_DATA_DIR" -s /bin/sh -M mdcx 2>/dev/null || true
+    RUN_USER="mdcx"
+  fi
+  # 若飞牛套件传入了包用户组 GID（EXTRA_GIDS），将其加为辅助组以兼容共享目录 ACL
+  if [ -n "${EXTRA_GIDS:-}" ]; then
+    OLD_IFS="$IFS"
+    IFS=', '
+    for egid in $EXTRA_GIDS; do
+      if [ -n "$egid" ] && [ "$egid" != "0" ] && [ "$egid" != "$PGID" ]; then
+        EGNAME="$(getent group "$egid" | cut -d: -f1 || true)"
+        if [ -z "$EGNAME" ]; then
+          EGNAME="fnos_g_${egid}"
+          groupadd -g "$egid" "$EGNAME" 2>/dev/null || true
+        fi
+        usermod -aG "$EGNAME" "$RUN_USER" 2>/dev/null || true
+      fi
+    done
+    IFS="$OLD_IFS"
   fi
   chown -R "$PUID:$PGID" "$MDCX_DATA_DIR"
   export HOME="$MDCX_DATA_DIR"
-  echo "[MDCx] Starting as UID=${PUID} GID=${PGID} UMASK=${UMASK} DATA_DIR=${MDCX_DATA_DIR} (${MDCX_HOST}:${MDCX_PORT})"
-  exec gosu "$PUID:$PGID" "$@"
+  echo "[MDCx] Starting as USER=${RUN_USER} UID=${PUID} GID=${PGID} EXTRA_GIDS=${EXTRA_GIDS:-none} UMASK=${UMASK} DATA_DIR=${MDCX_DATA_DIR} (${MDCX_HOST}:${MDCX_PORT})"
+  exec gosu "$RUN_USER" "$@"
 fi
 
 export HOME="$MDCX_DATA_DIR"

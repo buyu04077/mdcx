@@ -1,5 +1,6 @@
 #!/bin/bash
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FILE_PATH="${TRIM_APPDEST}/docker/docker-compose.yaml"
 
 is_docker_running () {
@@ -21,7 +22,8 @@ is_docker_running () {
 
 case "$1" in
 start)
-    # Docker 应用由飞牛应用中心统一拉起
+    # 启动/重启时同步飞牛最新授权目录（TRIM_DATA_ACCESSIBLE_PATHS），有变化则自动重建挂载
+    bash "${SCRIPT_DIR}/sync_mounts.sh" --recreate || true
     exit 0
     ;;
 stop)

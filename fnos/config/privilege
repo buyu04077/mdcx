@@ -3,5 +3,8 @@
     "run-as": "package"
   },
   "username": "docker-mdcx",
-  "groupname": "docker-mdcx"
+  "groupname": "docker-mdcx",
+  "join-groups": [
+    "docker"
+  ]
 }

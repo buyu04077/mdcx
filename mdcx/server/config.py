@@ -61,16 +61,26 @@ class Config(BaseSettings):
 
     @cached_property
     def safe_dirs_list(self) -> list[Path]:
-        """获取解析后的安全目录列表"""
+        """获取解析后的安全目录列表（自动去重并容忍单个离线外接盘路径，避免整体启动崩溃）"""
         if not self.safe_dirs:
             raise ValueError("必须设置环境变量 MDCX_SAFE_DIRS")
-        dirs = [Path(p).expanduser().resolve() for p in self.safe_dirs.split(",")]
-        if len(dirs) == 0:
+        raw_parts = [p.strip() for p in self.safe_dirs.split(",") if p.strip()]
+        if not raw_parts:
             raise ValueError("环境变量 MDCX_SAFE_DIRS 必须包含至少一个路径")
-        invalid_dirs = [str(p) for p in dirs if not p.is_dir()]
-        if invalid_dirs:
+        valid_dirs: list[Path] = []
+        seen: set[Path] = set()
+        invalid_dirs: list[str] = []
+        for raw in raw_parts:
+            p = Path(raw).expanduser().resolve()
+            if p.is_dir():
+                if p not in seen:
+                    seen.add(p)
+                    valid_dirs.append(p)
+            else:
+                invalid_dirs.append(str(p))
+        if not valid_dirs:
             raise ValueError(f"以下路径不是有效的目录: {', '.join(invalid_dirs)}")
-        return dirs
+        return valid_dirs
 
 
 try:

@@ -1,5 +1,5 @@
 #!/bin/bash
-
-### 升级前回调
-
+### 升级前回调：保留已保存向导配置与已授权目录并写入新版 compose
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+bash "${SCRIPT_DIR}/sync_mounts.sh" || true
 exit 0

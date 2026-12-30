@@ -1,9 +1,5 @@
 #!/bin/bash
-
-### 安装前回调：同步向导端口到 UI 入口配置
-
-if [ -n "${MDCX_PORT:-}" ] && [ -n "${TRIM_APPDEST:-}" ] && [ -f "${TRIM_APPDEST}/ui/config" ]; then
-    sed -i "s/\"port\": \"[0-9]*\"/\"port\": \"${MDCX_PORT}\"/" "${TRIM_APPDEST}/ui/config" 2>/dev/null || true
-fi
-
+### 安装前回调：同步向导变量与飞牛已授权目录到 docker-compose.yaml
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+bash "${SCRIPT_DIR}/sync_mounts.sh" || true
 exit 0
