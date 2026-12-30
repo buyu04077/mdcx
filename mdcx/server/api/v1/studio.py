@@ -29,6 +29,7 @@ from mdcx.models.enums import FileMode
 from mdcx.models.flags import Flags
 from mdcx.models.types import CrawlerInput
 from mdcx.number import get_file_number, is_uncensored
+from mdcx.server.config import SAFE_DIRS
 from mdcx.server.signals import signal as server_signal
 from mdcx.storage import (
     WebDavError,
@@ -1485,6 +1486,54 @@ def _canonical_javdb_number(raw: str) -> str:
     return m.group(1).upper() if m else norm
 
 
+def resolve_vault_dir() -> Path:
+    """解析独立元数据仓库目录：优先取用户配置，留空默认使用 <媒体根目录>/MDCx_Vault。"""
+    raw = (manager.config.vault.vault_dir or "").strip()
+    if raw and not is_webdav_uri(raw):
+        p = Path(raw)
+        if not p.is_absolute():
+            p = Path(manager.data_folder) / p
+        return p.resolve(strict=False)
+    base = SAFE_DIRS[0] if SAFE_DIRS else Path(manager.data_folder)
+    return (base / "MDCx_Vault").resolve(strict=False)
+
+
+def _is_placeholder_strm(strm_path: Path) -> bool:
+    """判断 .strm 是否为无视频离线占位文件，避免在演员雷达中误计为已收藏视频。"""
+    try:
+        content = strm_path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return True
+    if not content:
+        return True
+    lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+    if not lines or all(ln.startswith("#") for ln in lines):
+        return True
+    target = next((ln for ln in lines if not ln.startswith("#")), "")
+    placeholder = (manager.config.vault.placeholder_target or "").strip()
+    if placeholder and target == placeholder:
+        return True
+    if target.startswith("mdcx://offline") or "_offline_placeholder" in target.lower():
+        return True
+    return False
+
+
+def _folder_has_playable_media(folder: Path, video_exts: set[str]) -> bool:
+    real_video_exts = {e for e in video_exts if e != ".strm"}
+    try:
+        for child in folder.iterdir():
+            if not child.is_file():
+                continue
+            suf = child.suffix.lower()
+            if suf in real_video_exts:
+                return True
+            if suf == ".strm" and not _is_placeholder_strm(child):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def _collect_local_library_roots() -> list[Path]:
     candidates: list[str] = []
     if manager.config.success_output_folder:
@@ -1495,6 +1544,9 @@ def _collect_local_library_roots() -> list[Path]:
     for p in manager.config.get_media_paths():
         if p and str(p).strip():
             candidates.append(str(p).strip())
+    vault_dir = resolve_vault_dir()
+    if vault_dir.is_dir():
+        candidates.append(vault_dir.as_posix())
 
     roots: list[Path] = []
     seen: set[Path] = set()
@@ -1518,17 +1570,24 @@ def _scan_local_nfo_actors_and_numbers() -> tuple[dict[str, set[str]], set[str],
     all_owned: set[str] = set()
     scanned_movies = 0
     seen_nfos: set[Path] = set()
+    vault_root = resolve_vault_dir()
+    video_exts = _video_exts_lower()
 
     for root in _collect_local_library_roots():
+        is_vault_root = root == vault_root
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("extrafanart", "extras", "theme-videos")]
+            cur_dir = Path(dirpath)
             for fname in filenames:
                 if not fname.lower().endswith(".nfo"):
                     continue
-                nfo_path = Path(dirpath) / fname
+                nfo_path = cur_dir / fname
                 if nfo_path in seen_nfos:
                     continue
                 seen_nfos.add(nfo_path)
+                # 独立元数据仓内若无真实视频且无有效（非占位）.strm，属于“纯资料档案”，不误计为已收藏视频
+                if is_vault_root and not _folder_has_playable_media(cur_dir, video_exts):
+                    continue
                 scanned_movies += 1
                 try:
                     raw = nfo_path.read_bytes()
@@ -1546,14 +1605,17 @@ def _scan_local_nfo_actors_and_numbers() -> tuple[dict[str, set[str]], set[str],
                     return actor_numbers, all_owned, scanned_movies
 
     # 补充扫描本地库中尚无 NFO 的视频文件名提取番号，避免漏计已收作品
-    video_exts = _video_exts_lower()
     for root in _collect_local_library_roots():
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if not d.startswith(".") and d.lower() not in ("extrafanart", "extras", "theme-videos")]
             for fname in filenames:
-                if Path(fname).suffix.lower() not in video_exts:
+                fpath = Path(dirpath) / fname
+                suf = fpath.suffix.lower()
+                if suf not in video_exts:
                     continue
-                num_raw, _, _, _ = parse_video_hints(str(Path(dirpath) / fname), fname)
+                if suf == ".strm" and _is_placeholder_strm(fpath):
+                    continue
+                num_raw, _, _, _ = parse_video_hints(str(fpath), fname)
                 if num_raw:
                     all_owned.add(_canonical_javdb_number(num_raw))
                 if len(all_owned) >= _MAX_LIBRARY_INDEX:

@@ -38,6 +38,7 @@ import { InspectorDrawer } from "@/components/InspectorDrawer";
 import { ActorRadarDialog } from "@/components/ActorRadarDialog";
 import { EmbyCollectionsDialog } from "@/components/EmbyCollectionsDialog";
 import { LibraryAuditDialog } from "@/components/LibraryAuditDialog";
+import { MetadataVaultDialog } from "@/components/MetadataVaultDialog";
 import { MultiSourcePickerDialog } from "@/components/MultiSourcePicker";
 import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
 import {
@@ -134,6 +135,7 @@ function WorkbenchPage() {
   const [multiSourceDialogOpen, setMultiSourceDialogOpen] = useState(false);
   const [actorRadarDialogOpen, setActorRadarDialogOpen] = useState(false);
   const [collectionsDialogOpen, setCollectionsDialogOpen] = useState(false);
+  const [vaultDialogOpen, setVaultDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -762,6 +764,18 @@ function WorkbenchPage() {
           />
           <Chip
             size="small"
+            onClick={() => setVaultDialogOpen(true)}
+            label="元数据仓库 · .strm"
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              fontWeight: 700,
+              bgcolor: tokens.active,
+              color: tokens.accent,
+            }}
+          />
+          <Chip
+            size="small"
             onClick={() => setHistoryDialogOpen(true)}
             label={`历史 ${historyRunsCount} 批`}
             sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
@@ -1197,6 +1211,12 @@ function WorkbenchPage() {
       <ActorRadarDialog open={actorRadarDialogOpen} onClose={() => setActorRadarDialogOpen(false)} />
 
       <EmbyCollectionsDialog open={collectionsDialogOpen} onClose={() => setCollectionsDialogOpen(false)} />
+
+      <MetadataVaultDialog
+        open={vaultDialogOpen}
+        onClose={() => setVaultDialogOpen(false)}
+        onInspectItem={(item) => handleOpenInspector(item)}
+      />
     </Box>
   );
 }

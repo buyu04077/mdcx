@@ -83,6 +83,49 @@ class SiteConfig(BaseModel):
     custom_url: HttpUrl | None = Field(default=None, title="自定义网址")
 
 
+class VaultPathMapping(BaseModel):
+    source_prefix: str = Field(default="", title="MDCx 侧路径前缀")
+    target_prefix: str = Field(default="", title="Emby 侧映射前缀")
+
+
+class VaultConfig(BaseModel):
+    vault_dir: str = Field(
+        default="",
+        title="独立元数据仓库目录",
+        description="存放 .nfo、海报、剧照、字幕与 .strm 影子文件的轻量目录；留空默认使用 <媒体根目录>/MDCx_Vault。",
+    )
+    video_dirs: list[str] = Field(
+        default_factory=list,
+        title="纯视频仓库目录（只读扫描）",
+        description="存放大体积视频文件的本地目录列表；MDCx 仅扫描匹配生成 .strm，绝不移动原视频。",
+    )
+    path_mappings: list[VaultPathMapping] = Field(
+        default_factory=list,
+        title=".strm 路径前缀映射",
+        description="当 Emby 容器与 MDCx 容器挂载路径不同时，自动把 MDCx 侧前缀替换为 Emby 可读前缀。",
+    )
+    generate_offline_strm: bool = Field(
+        default=False,
+        title="无视频档案生成占位 .strm",
+        description="默认关闭（纯资料档案仅在 MDCx 管理，不污染 Emby）；开启后可为无视频档案生成占位 .strm 供 Emby 展示卡片。",
+    )
+    placeholder_target: str = Field(
+        default="",
+        title="占位 .strm 指向目标路径或 URL",
+        description="开启离线档案墙时，占位 .strm 文件写入的目标路径（例如 1 秒离线提示视频路径）。",
+    )
+    sync_subtitles: bool = Field(
+        default=True,
+        title="绑定视频时同步复制旁车字幕至仓库",
+        description="自动将原视频旁的 .srt/.ass 等字幕轻量复制到 .strm 同级目录，确保 Emby 播放正常挂字幕。",
+    )
+    organize_by_actor: bool = Field(
+        default=True,
+        title="按「演员/番号」分层建目录",
+        description="开启后按 演员/番号/ 建档；关闭则平铺按 番号/ 建档。",
+    )
+
+
 class FieldConfig(BaseModel):
     site_prority: list[Website] = Field(default_factory=list, title="来源网站优先级")
     language: Language = Field(default=Language.UNDEFINED, title="语言偏好")
@@ -453,6 +496,7 @@ class Config(BaseModel):
     )
 
     translate_config: TranslateConfig = Field(default_factory=TranslateConfig, title="翻译配置")
+    vault: VaultConfig = Field(default_factory=VaultConfig, title="独立元数据仓库 (.strm 影子库)")
 
     # region: Naming and Formatting
     nfo_include_new: list[NfoInclude] = Field(

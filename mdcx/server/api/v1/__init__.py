@@ -9,6 +9,7 @@ from .legacy import router as legacy_router
 from .network import router as network_router
 from .scheduler import router as scheduler_router
 from .studio import router as studio_router
+from .vault import router as vault_router
 from .vpn import router as vpn_router
 from .webdav import router as webdav_router
 from .ws import router as ws_router
@@ -23,5 +24,6 @@ api.include_router(webdav_router)
 api.include_router(scheduler_router)
 api.include_router(studio_router)
 api.include_router(collections_router)
+api.include_router(vault_router)
 api.include_router(history_router)
 api.include_router(vpn_router)

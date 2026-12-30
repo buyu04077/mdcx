@@ -1055,3 +1055,246 @@ export async function apiApplyEmbyCollections(body: {
   });
   return data;
 }
+
+// ==================== 独立元数据仓库 (.strm 影子库) ====================
+
+export interface VaultPathMapping {
+  source_prefix: string;
+  target_prefix: string;
+}
+
+export interface VaultConfigData {
+  vault_dir: string;
+  video_dirs: string[];
+  path_mappings: VaultPathMapping[];
+  generate_offline_strm: boolean;
+  placeholder_target: string;
+  sync_subtitles: boolean;
+  organize_by_actor: boolean;
+}
+
+export interface VaultConfigResponse {
+  config: VaultConfigData;
+  effective_vault_dir: string;
+  vault_exists: boolean;
+}
+
+export interface VaultItemInfo {
+  number: string;
+  canonical_number: string;
+  title: string;
+  originaltitle: string;
+  actor: string;
+  release: string;
+  year: string;
+  studio: string;
+  series: string;
+  tag: string;
+  outline: string;
+  folder_path: string;
+  nfo_path: string;
+  strm_path: string;
+  strm_target: string;
+  poster_path: string;
+  thumb_path: string;
+  has_poster: boolean;
+  has_thumb: boolean;
+  has_fanart: boolean;
+  has_sub: boolean;
+  status: "linked" | "metadata_only" | "placeholder" | "broken";
+}
+
+export interface VaultItemsResponse {
+  effective_vault_dir: string;
+  vault_exists: boolean;
+  total: number;
+  linked_count: number;
+  metadata_only_count: number;
+  placeholder_count: number;
+  broken_count: number;
+  vault_size_mb: number;
+  items: VaultItemInfo[];
+}
+
+export interface ArchiveNumberResult {
+  number: string;
+  ok: boolean;
+  status: "created" | "skipped" | "failed";
+  title: string;
+  actor: string;
+  folder_path: string;
+  error: string;
+}
+
+export interface ArchiveNumbersResponse {
+  total: number;
+  created: number;
+  skipped: number;
+  failed: number;
+  emby_refreshed: boolean;
+  results: ArchiveNumberResult[];
+  message: string;
+}
+
+export interface BindMatchPreviewItem {
+  number: string;
+  video_path: string;
+  strm_target: string;
+  vault_folder: string;
+  action: "bind_new" | "update_target" | "already_linked" | "unmatched_video";
+  has_sub: boolean;
+  size_mb: number;
+}
+
+export interface BindVideosResponse {
+  dry_run: boolean;
+  scanned_videos: number;
+  bind_new_count: number;
+  update_target_count: number;
+  already_linked_count: number;
+  unmatched_count: number;
+  written_strms: number;
+  copied_subs: number;
+  archived_new: number;
+  emby_refreshed: boolean;
+  items: BindMatchPreviewItem[];
+  errors: string[];
+  message: string;
+}
+
+export interface RewritePrefixResponse {
+  dry_run: boolean;
+  matched_count: number;
+  updated_count: number;
+  samples: { file: string; before: string; after: string }[];
+  message: string;
+}
+
+export interface MigrateLegacyResponse {
+  dry_run: boolean;
+  source_dir: string;
+  effective_vault_dir: string;
+  total_candidates: number;
+  migrated_count: number;
+  skipped_count: number;
+  estimated_sidecar_mb: number;
+  emby_refreshed: boolean;
+  sample_numbers: string[];
+  errors: string[];
+  message: string;
+}
+
+export async function apiGetVaultConfig(): Promise<VaultConfigResponse> {
+  const { data } = await client.get<Ok<VaultConfigResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/config",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiUpdateVaultConfig(body: VaultConfigData): Promise<VaultConfigResponse> {
+  const { data } = await client.put<Ok<VaultConfigResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/config",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiListVaultItems(): Promise<VaultItemsResponse> {
+  const { data } = await client.get<Ok<VaultItemsResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/items",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiArchiveNumbersToVault(body: {
+  numbers: string[];
+  download_images?: boolean;
+  overwrite?: boolean;
+  generate_placeholder_strm?: boolean | null;
+  refresh_emby?: boolean;
+}): Promise<ArchiveNumbersResponse> {
+  const { data } = await client.post<Ok<ArchiveNumbersResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/archive-numbers",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiBindVideosToVault(body: {
+  video_dirs?: string[];
+  dry_run?: boolean;
+  auto_archive_unmatched?: boolean;
+  sync_subtitles?: boolean | null;
+  refresh_emby?: boolean;
+}): Promise<BindVideosResponse> {
+  const { data } = await client.post<Ok<BindVideosResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/bind-videos",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiRewriteVaultStrmPrefix(body: {
+  old_prefix: string;
+  new_prefix: string;
+  dry_run?: boolean;
+}): Promise<RewritePrefixResponse> {
+  const { data } = await client.post<Ok<RewritePrefixResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/rewrite-prefix",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiMigrateLegacyToVault(body: {
+  source_dir?: string;
+  dry_run?: boolean;
+  overwrite?: boolean;
+  refresh_emby?: boolean;
+}): Promise<MigrateLegacyResponse> {
+  const { data } = await client.post<Ok<MigrateLegacyResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/migrate-legacy",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiDeleteVaultItems(
+  folder_paths: string[],
+): Promise<{ deleted: number; errors: string[]; message: string }> {
+  const { data } = await client.delete<Ok<{ deleted: number; errors: string[]; message: string }>, unknown, true>({
+    url: "/api/v1/studio/vault/items",
+    body: { folder_paths },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

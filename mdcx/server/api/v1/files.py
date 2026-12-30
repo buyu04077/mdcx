@@ -153,6 +153,8 @@ def get_allowed_media_dirs() -> list[Path]:
         manager.config.success_output_folder,
         manager.config.failed_output_folder,
         manager.config.softlink_path,
+        manager.config.vault.vault_dir,
+        *(manager.config.vault.video_dirs or []),
     ]
     for raw in raw_candidates:
         if raw and not is_webdav_uri(raw):

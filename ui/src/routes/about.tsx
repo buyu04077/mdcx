@@ -14,7 +14,7 @@ function About() {
 
   const specs = [
     { label: "项目名称", value: "MDCx" },
-    { label: "当前版本", value: "2.8.0" },
+    { label: "当前版本", value: "2.9.0" },
     { label: "界面主题", value: "飞牛原生浅色 Bento · 无图隐私优先" },
     { label: "网络架构", value: "内置 Mihomo 私有代理（127.0.0.1 仅本应用转发）" },
     { label: "授权许可", value: "GPLv3（仅供学习与技术交流）" },

@@ -22,6 +22,7 @@ import {
   type ActorMissingRadarResponse,
   type ActorRadarActorsResponse,
   type ActorRadarSummaryItem,
+  apiArchiveNumbersToVault,
   apiGetActorRadarActors,
   apiQueryActorMissingRadar,
 } from "@/api/studioApi";
@@ -89,6 +90,10 @@ export function ActorRadarDialog({ open, onClose, initialActor = "" }: ActorRada
   const { mutateAsync: queryMissing, isPending: loadingRadar } = useMutation({
     mutationFn: apiQueryActorMissingRadar,
   });
+  const { mutateAsync: archiveToVault } = useMutation({
+    mutationFn: apiArchiveNumbersToVault,
+  });
+  const [archivingNum, setArchivingNum] = useState<string>("");
 
   const loadActorOverview = useCallback(async () => {
     try {
@@ -177,6 +182,21 @@ export function ActorRadarDialog({ open, onClose, initialActor = "" }: ActorRada
     const ok = await copyTextReliable(num);
     if (ok) showSuccess(`已复制番号 ${num}`);
     else showError(`复制失败，请手动复制：${num}`);
+  };
+
+  const handleQuickArchive = async (num: string) => {
+    setArchivingNum(num);
+    try {
+      const resp = await archiveToVault({ numbers: [num], download_images: true, overwrite: false });
+      const first = resp.results[0];
+      if (first?.status === "created") showSuccess(`已将 ${num} 无视频建档至元数据仓库`);
+      else if (first?.status === "skipped") showSuccess(`${num} 已存在于元数据仓库中`);
+      else showError(`建档失败：${first?.error || resp.message}`);
+    } catch (e) {
+      showError(`建档失败：${e}`);
+    } finally {
+      setArchivingNum("");
+    }
   };
 
   const handleCopyAllVisible = async () => {
@@ -709,15 +729,28 @@ export function ActorRadarDialog({ open, onClose, initialActor = "" }: ActorRada
                           )}
                         </Box>
 
-                        <Button
-                          size="small"
-                          variant="outlined"
-                          startIcon={<CopyIcon sx={{ fontSize: 12 }} />}
-                          onClick={() => handleCopyOne(film.number)}
-                          sx={{ flexShrink: 0, borderRadius: 999, px: 1.25, fontSize: "0.72rem" }}
-                        >
-                          复制
-                        </Button>
+                        <Box sx={{ display: "flex", gap: 0.5, flexShrink: 0 }}>
+                          {!film.owned && (
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              disabled={archivingNum === film.number}
+                              onClick={() => handleQuickArchive(film.number)}
+                              sx={{ borderRadius: 999, px: 1.1, fontSize: "0.7rem" }}
+                            >
+                              {archivingNum === film.number ? "建档中" : "建档"}
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            startIcon={<CopyIcon sx={{ fontSize: 12 }} />}
+                            onClick={() => handleCopyOne(film.number)}
+                            sx={{ borderRadius: 999, px: 1.25, fontSize: "0.72rem" }}
+                          >
+                            复制
+                          </Button>
+                        </Box>
                       </Box>
                     ))}
                   </Box>

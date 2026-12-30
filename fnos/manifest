@@ -1,5 +1,5 @@
 appname               = mdcx
-version               = 2.8.0
+version               = 2.9.0
 display_name          = MDCx
 desc                  = 飞牛原生浅色 Bento 媒体刮削与整理中心，内置私有 VPN 订阅代理（仅本应用转发），支持本地盘与 WebDAV 双模整理及 Emby/Jellyfin 演员头像联动。
 platform              = x86
