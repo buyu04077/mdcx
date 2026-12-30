@@ -172,6 +172,9 @@ function WorkbenchPage() {
   const activeMediaPath = inspectedPath || configuredMediaPaths[0] || "./media";
   const activeSuccessFolder = String(rawConfig?.success_output_folder ?? "JAV_output");
   const drainSourceEnabled = rawConfig?.drain_source_dir !== false;
+  const vaultCfg = rawConfig?.vault as { split_scrape_enabled?: boolean; video_output_dir?: string } | undefined;
+  const splitScrapeActive = Boolean(vaultCfg?.split_scrape_enabled);
+  const splitVideoTarget = (vaultCfg?.video_output_dir || "").trim() || activeSuccessFolder;
   const runningNow = isRunning || Boolean(statusQ.data?.running);
 
   const vpnRunning = Boolean(vpnQ.data?.running && vpnQ.data?.enabled);
@@ -704,8 +707,18 @@ function WorkbenchPage() {
           <Chip
             size="small"
             className="mono"
-            label={`成功 → ${activeSuccessFolder}`}
-            sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.active, color: tokens.accent, fontWeight: 600 }}
+            label={
+              splitScrapeActive
+                ? `分离模式：视频平铺→${splitVideoTarget} · 资料→仓库C`
+                : `成功 → ${activeSuccessFolder}`
+            }
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              bgcolor: splitScrapeActive ? "rgba(5, 150, 105, 0.12)" : tokens.active,
+              color: splitScrapeActive ? tokens.ok : tokens.accent,
+              fontWeight: 700,
+            }}
           />
           {drainSourceEnabled && (
             <Chip

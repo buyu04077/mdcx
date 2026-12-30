@@ -16,6 +16,17 @@ from mdcx.core.file_crawler import FileScraper
 from mdcx.core.nfo import write_nfo
 from mdcx.core.translate import translate_actor, translate_info, translate_title_outline
 from mdcx.core.utils import deal_some_field, replace_special_word, replace_word
+from mdcx.core.vault_helpers import (
+    apply_strm_path_mappings as _core_apply_strm_mappings,
+)
+from mdcx.core.vault_helpers import (
+    build_clean_flat_video_stem,
+    normalize_posix_path_str,
+    resolve_unique_flat_target,
+)
+from mdcx.core.vault_helpers import (
+    reverse_strm_path_mappings as _core_reverse_strm_mappings,
+)
 from mdcx.crawler import CrawlerProvider
 from mdcx.models.enums import FileMode
 from mdcx.models.types import FileInfo
@@ -194,6 +205,41 @@ class DeleteVaultItemsRequest(BaseModel):
     folder_paths: list[str] = Field(..., min_length=1, description="要从元数据仓删除的档案目录路径（绝不删除外部原视频）")
 
 
+class FlattenVideosRequest(BaseModel):
+    target_dir: str = Field(default="", description="要平铺整理的视频目录（即目录 B，留空复用整理成功目录）")
+    dry_run: bool = Field(default=True, description="True=仅只读预演计划，False=执行平铺与可选清理")
+    rename_by_number: bool = Field(default=True, description="平铺时按番号规范重命名（如 SSIS-001.mp4 / SSIS-001-C.mkv）")
+    clean_legacy_sidecars: bool = Field(
+        default=False,
+        description="安全清理目录 B 中已确认迁入目录 C 的旧 .nfo / 封面 / 剧照 / 字幕与空子目录（未迁入目录 C 的条目绝不删）",
+    )
+    rebind_vault_strms: bool = Field(default=True, description="平铺完成后自动重绑目录 C 中全部 .strm 路径")
+    refresh_emby: bool = Field(default=True, description="完成后通知 Emby 刷新媒体库")
+
+
+class FlattenVideoPreviewItem(BaseModel):
+    number: str
+    source_path: str
+    dest_path: str
+    will_move_or_rename: bool
+
+
+class FlattenVideosResponse(BaseModel):
+    dry_run: bool
+    target_dir: str
+    total_videos: int
+    moved_count: int
+    unchanged_count: int
+    cleaned_sidecar_files: int
+    removed_empty_dirs: int
+    skipped_unmigrated_dirs: list[str]
+    rebound_strms: int
+    emby_refreshed: bool
+    samples: list[FlattenVideoPreviewItem]
+    errors: list[str]
+    message: str
+
+
 # ==================== Pure Helpers ====================
 
 
@@ -203,37 +249,15 @@ def _sanitize_folder_segment(raw: str, fallback: str = "未分类") -> str:
 
 
 def _normalize_posix_path_str(p: str) -> str:
-    return (p or "").strip().replace("\\", "/")
+    return normalize_posix_path_str(p)
 
 
 def apply_strm_path_mappings(local_video_path: str, mappings: list[VaultPathMapping]) -> str:
-    """将 MDCx 容器内视频路径按前缀映射规则换算为 Emby 可直接读取的路径/URL。"""
-    norm = _normalize_posix_path_str(local_video_path)
-    for m in mappings:
-        src = _normalize_posix_path_str(m.source_prefix).rstrip("/")
-        dst = _normalize_posix_path_str(m.target_prefix).rstrip("/")
-        if not src or not dst:
-            continue
-        if norm == src:
-            return dst
-        if norm.startswith(src + "/"):
-            return dst + norm[len(src) :]
-    return norm
+    return _core_apply_strm_mappings(local_video_path, mappings)
 
 
 def reverse_strm_path_mappings(strm_target: str, mappings: list[VaultPathMapping]) -> str:
-    """反向还原 Emby 侧 .strm 目标路径为 MDCx 侧本地路径，用于断链体检。"""
-    norm = _normalize_posix_path_str(strm_target)
-    for m in mappings:
-        src = _normalize_posix_path_str(m.source_prefix).rstrip("/")
-        dst = _normalize_posix_path_str(m.target_prefix).rstrip("/")
-        if not src or not dst:
-            continue
-        if norm == dst:
-            return src
-        if norm.startswith(dst + "/"):
-            return src + norm[len(dst) :]
-    return norm
+    return _core_reverse_strm_mappings(strm_target, mappings)
 
 
 def _read_strm_target(strm_path: Path) -> str:
@@ -580,6 +604,11 @@ async def update_vault_config(body: VaultConfig) -> VaultConfigResponse:
     allowed = get_allowed_media_dirs()
     if body.vault_dir.strip() and not is_webdav_uri(body.vault_dir.strip()):
         vp = Path(body.vault_dir.strip())
+        if not vp.is_absolute():
+            vp = Path(manager.data_folder) / vp
+        check_path_access(vp, *allowed)
+    if body.video_output_dir.strip() and not is_webdav_uri(body.video_output_dir.strip()):
+        vp = Path(body.video_output_dir.strip())
         if not vp.is_absolute():
             vp = Path(manager.data_folder) / vp
         check_path_access(vp, *allowed)
@@ -1060,3 +1089,273 @@ async def delete_vault_items(body: DeleteVaultItemsRequest):
             errors.append(f"{raw}: {exc}")
 
     return {"deleted": deleted, "errors": errors, "message": f"已从元数据仓库安全移除 {deleted} 份档案（原视频未受影响）"}
+
+
+_FLATTEN_SIDECAR_EXTS = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".bif", ".txt", ".url"}
+_FLATTEN_ASSET_SUBDIRS = {"extrafanart", "extras", "theme-videos", ".actors"}
+
+
+@router.post(
+    "/flatten-videos",
+    summary="目录 B 一键平铺纯视频、安全清理已迁移旧旁车并自动重绑 .strm",
+    operation_id="flattenVaultVideos",
+)
+async def flatten_vault_videos(body: FlattenVideosRequest) -> FlattenVideosResponse:
+    """将目录 B 嵌套子目录中的大视频安全平铺到目录 B 根部（可选按番号规范重命名），并可安全清理已迁入目录 C 的旧旁车与空目录。"""
+    raw_target = (
+        body.target_dir.strip()
+        or (manager.config.vault.video_output_dir or "").strip()
+        or (manager.config.success_output_folder or "").strip()
+    )
+    if not raw_target or is_webdav_uri(raw_target):
+        raise HTTPException(status_code=400, detail="请指定本地目录 B（纯视频存放目录）")
+
+    target_dir = Path(raw_target)
+    if not target_dir.is_absolute():
+        target_dir = Path(manager.data_folder) / target_dir
+    allowed = get_allowed_media_dirs()
+    check_path_access(target_dir, *allowed)
+    if not target_dir.is_dir():
+        raise HTTPException(status_code=404, detail=f"目标目录不存在：{target_dir.as_posix()}")
+
+    vault_dir = resolve_vault_dir().resolve(strict=False)
+    resolved_target = target_dir.resolve(strict=False)
+    if resolved_target == vault_dir:
+        raise HTTPException(status_code=400, detail="目录 B 不能与独立元数据仓库目录 C 相同")
+
+    # 预先扫描目录 C，确认哪些番号已安全落盘进目录 C（作为旧旁车清理的安全护栏！）
+    vault_items, _ = await asyncio.to_thread(_scan_vault_entries)
+    migrated_canons = {it.canonical_number for it in vault_items if it.canonical_number}
+
+    video_exts = {e for e in _video_exts_lower() if e != ".strm"}
+    all_videos: list[tuple[Path, str, bool, str]] = []
+
+    for dirpath, dirnames, filenames in os.walk(resolved_target):
+        cur = Path(dirpath).resolve(strict=False)
+        if cur == vault_dir or vault_dir in cur.parents:
+            dirnames[:] = []
+            continue
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not d.startswith(".")
+            and (cur / d).resolve(strict=False) != vault_dir
+            and d.lower() not in _FLATTEN_ASSET_SUBDIRS
+        ]
+        # 若同目录有 .nfo，优先读 <num> 确保番号准确
+        sibling_nfo_num = ""
+        for fn in filenames:
+            if fn.lower().endswith(".nfo"):
+                try:
+                    sibling_nfo_num = _parse_nfo_xml_bytes((cur / fn).read_bytes(), (cur / fn).as_posix()).number
+                except Exception:
+                    sibling_nfo_num = ""
+                break
+
+        sib_set = set(filenames)
+        for fname in sorted(filenames):
+            fpath = cur / fname
+            if fpath.suffix.lower() not in video_exts:
+                continue
+            parsed_num, has_sub, mosaic_hint, _ = parse_video_hints(str(fpath), fname, sib_set)
+            final_num = (parsed_num or sibling_nfo_num or "").strip().upper()
+            all_videos.append((fpath, final_num, has_sub, mosaic_hint))
+
+    # 规划每个视频在目录 B 根目录的唯一目标名（先保护已在根部保留不动的文件名）
+    reserved_lower: set[str] = set()
+    plan: list[tuple[Path, Path, str, bool]] = []
+    for fpath, num, has_sub, mosaic_hint in all_videos:
+        desired_stem = (
+            build_clean_flat_video_stem(num, original_stem=fpath.stem, has_sub=has_sub, mosaic=mosaic_hint)
+            if body.rename_by_number
+            else fpath.stem
+        )
+        dst = resolve_unique_flat_target(
+            resolved_target,
+            desired_stem,
+            fpath.suffix,
+            source_path=fpath,
+            reserved_lower=reserved_lower,
+        )
+        will_change = fpath.resolve(strict=False) != dst.resolve(strict=False)
+        plan.append((fpath, dst, num or fpath.stem, will_change))
+
+    moved_count = 0
+    unchanged_count = 0
+    samples: list[FlattenVideoPreviewItem] = []
+    errors: list[str] = []
+
+    for src, dst, num, will_change in plan:
+        if len(samples) < 30:
+            samples.append(
+                FlattenVideoPreviewItem(
+                    number=num,
+                    source_path=src.as_posix(),
+                    dest_path=dst.as_posix(),
+                    will_move_or_rename=will_change,
+                )
+            )
+        if not will_change:
+            unchanged_count += 1
+            continue
+        if body.dry_run:
+            moved_count += 1
+            continue
+        try:
+            shutil.move(str(src), str(dst))
+            moved_count += 1
+        except Exception as exc:
+            errors.append(f"移动失败 ({src.name}): {exc}")
+
+    # 安全清理目录 B 中的旧旁车文件与空子目录（强护栏：仅当对应番号已确认存在于目录 C 时才删旧 NFO/图片）
+    cleaned_sidecars = 0
+    removed_dirs = 0
+    skipped_unmigrated: list[str] = []
+
+    if body.clean_legacy_sidecars:
+        # 自底向上遍历子目录
+        for dirpath, dirnames, filenames in os.walk(resolved_target, topdown=False):
+            cur = Path(dirpath).resolve(strict=False)
+            if cur == vault_dir or vault_dir in cur.parents:
+                continue
+
+            # 目录 B 根部：仅删除孤立旧 .nfo/.jpg 等旁车（若该 .nfo 番号已确认在目录 C）
+            if cur == resolved_target:
+                for fname in filenames:
+                    fp = cur / fname
+                    if fp.suffix.lower() not in _FLATTEN_SIDECAR_EXTS:
+                        continue
+                    if fp.suffix.lower() == ".nfo":
+                        try:
+                            n = _parse_nfo_xml_bytes(fp.read_bytes(), fp.as_posix()).number
+                            canon = _canonical_javdb_number(n or fp.stem)
+                        except Exception:
+                            canon = _canonical_javdb_number(fp.stem)
+                        if canon and canon not in migrated_canons:
+                            skipped_unmigrated.append(fp.name)
+                            continue
+                    if body.dry_run:
+                        cleaned_sidecars += 1
+                    else:
+                        try:
+                            fp.unlink()
+                            cleaned_sidecars += 1
+                        except OSError:
+                            pass
+                continue
+
+            # 剧照/演员子目录（extrafanart / extras 等）先检查父目录是否允许清理
+            if cur.name.lower() in _FLATTEN_ASSET_SUBDIRS:
+                continue
+
+            # 检查子目录里是否还残留视频（预演时排除计划将被移走的视频）
+            moving_srcs = {s.resolve(strict=False) for s, _, _, wc in plan if wc}
+            remaining_vids = [
+                f
+                for f in filenames
+                if Path(f).suffix.lower() in video_exts
+                and not (body.dry_run and (cur / f).resolve(strict=False) in moving_srcs)
+            ]
+            if remaining_vids:
+                continue
+
+            # 检查该子目录内 .nfo 对应的番号是否已经安全迁入目录 C
+            nfo_files = [f for f in filenames if f.lower().endswith(".nfo")]
+            unmigrated_here = False
+            for nf in nfo_files:
+                try:
+                    n = _parse_nfo_xml_bytes((cur / nf).read_bytes(), (cur / nf).as_posix()).number
+                    canon = _canonical_javdb_number(n or Path(nf).stem)
+                except Exception:
+                    canon = _canonical_javdb_number(Path(nf).stem)
+                if canon and canon not in migrated_canons:
+                    unmigrated_here = True
+                    skipped_unmigrated.append(cur.relative_to(resolved_target).as_posix())
+                    break
+            if unmigrated_here:
+                continue
+
+            # 安全放行：清理旧旁车文件与剧照子目录
+            for sub_name in list(dirnames):
+                sub_p = cur / sub_name
+                if sub_p.resolve(strict=False) == vault_dir:
+                    continue
+                if sub_name.lower() in _FLATTEN_ASSET_SUBDIRS and sub_p.is_dir():
+                    if body.dry_run:
+                        cleaned_sidecars += sum(1 for _ in sub_p.rglob("*") if _.is_file())
+                    else:
+                        try:
+                            cleaned_sidecars += sum(1 for _ in sub_p.rglob("*") if _.is_file())
+                            shutil.rmtree(sub_p)
+                        except OSError:
+                            pass
+
+            for fname in filenames:
+                fp = cur / fname
+                if fp.suffix.lower() in _FLATTEN_SIDECAR_EXTS:
+                    if body.dry_run:
+                        cleaned_sidecars += 1
+                    else:
+                        try:
+                            fp.unlink()
+                            cleaned_sidecars += 1
+                        except OSError:
+                            pass
+
+            # 目录变空则删除
+            if body.dry_run:
+                removed_dirs += 1
+            else:
+                try:
+                    if not any(cur.iterdir()):
+                        cur.rmdir()
+                        removed_dirs += 1
+                except OSError:
+                    pass
+
+    rebound_strms = 0
+    emby_refreshed = False
+    if not body.dry_run and body.rebind_vault_strms and vault_dir.is_dir():
+        bind_resp = await bind_videos_to_vault(
+            BindVideosRequest(
+                video_dirs=[resolved_target.as_posix()],
+                dry_run=False,
+                auto_archive_unmatched=False,
+                refresh_emby=body.refresh_emby,
+            )
+        )
+        rebound_strms = bind_resp.written_strms
+        emby_refreshed = bind_resp.emby_refreshed
+    elif not body.dry_run and body.refresh_emby and moved_count > 0:
+        if str(manager.config.emby_url or "").strip() and (manager.config.api_key or "").strip():
+            emby_refreshed, _ = await refresh_emby_library()
+
+    if body.dry_run:
+        msg = (
+            f"预演扫描目录 B 共 {len(all_videos)} 个视频：将平铺/规范重命名 {moved_count} 个，"
+            f"预计清理 {cleaned_sidecars} 个已迁入 C 库的旧旁车与 {removed_dirs} 个空目录"
+        )
+        if skipped_unmigrated:
+            msg += f"（安全保护：跳过 {len(skipped_unmigrated)} 个尚未迁入目录 C 的目录）"
+    else:
+        msg = (
+            f"目录 B 平铺完成：移动/规范重命名 {moved_count} 个视频，"
+            f"安全清理 {cleaned_sidecars} 个旧旁车与 {removed_dirs} 个空目录，重绑 {rebound_strms} 份 .strm"
+        )
+        server_signal.show_log_text(f"🧹 {msg}")
+
+    return FlattenVideosResponse(
+        dry_run=body.dry_run,
+        target_dir=resolved_target.as_posix(),
+        total_videos=len(all_videos),
+        moved_count=moved_count,
+        unchanged_count=unchanged_count,
+        cleaned_sidecar_files=cleaned_sidecars,
+        removed_empty_dirs=removed_dirs,
+        skipped_unmigrated_dirs=skipped_unmigrated[:30],
+        rebound_strms=rebound_strms,
+        emby_refreshed=emby_refreshed,
+        samples=samples,
+        errors=errors,
+        message=msg,
+    )

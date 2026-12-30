@@ -124,6 +124,21 @@ class VaultConfig(BaseModel):
         title="按「演员/番号」分层建目录",
         description="开启后按 演员/番号/ 建档；关闭则平铺按 番号/ 建档。",
     )
+    split_scrape_enabled: bool = Field(
+        default=False,
+        title="启用三目录分离刮削（A→B平铺纯视频 + C元数据与.strm）",
+        description="开启后，工作台正常刮削时自动把纯视频平铺移入目录 B，全部 .nfo/封面/剧照/字幕 与 .strm 单独落盘至目录 C。",
+    )
+    video_output_dir: str = Field(
+        default="",
+        title="纯视频平铺目录 B（留空默认复用整理成功目录）",
+        description="开启分离刮削模式时，纯视频平铺落盘的目标目录；留空自动使用当前配置的整理成功目录。",
+    )
+    rename_flat_video: bool = Field(
+        default=True,
+        title="平铺进目录 B 时按番号规范重命名",
+        description="开启后按番号与字幕/分集后缀规范命名（如 SSIS-001.mp4 / SSIS-001-C.mkv），自动防重名。",
+    )
 
 
 class FieldConfig(BaseModel):

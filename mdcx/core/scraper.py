@@ -30,6 +30,7 @@ from ..models.enums import FileMode
 from ..models.flags import FileDoneDict, Flags
 from ..models.log_buffer import LogBuffer
 from ..models.types import CrawlersResult, FileInfo, OtherInfo, ScrapeResult, ShowData
+from ..server.config import SAFE_DIRS
 from ..signals import signal
 from ..tools.emby_actor_image import refresh_emby_library, update_emby_actor_photo
 from ..tools.emby_actor_info import creat_kodi_actors
@@ -49,6 +50,13 @@ from .utils import (
     replace_word,
     show_movie_info,
     show_result,
+)
+from .vault_helpers import (
+    apply_strm_path_mappings,
+    build_clean_flat_video_stem,
+    resolve_flat_video_dir_core,
+    resolve_unique_flat_target,
+    resolve_vault_dir_core,
 )
 from .web import (
     extrafanart_download,
@@ -126,7 +134,11 @@ class Scraper:
         path_settings = get_movie_path_setting()
         movie_path = path_settings.movie_path
         ignore_dirs = list(path_settings.ignore_dirs)
-        for protected in (path_settings.success_folder, path_settings.failed_folder):
+        vault_root = resolve_vault_dir_core(SAFE_DIRS[0] if SAFE_DIRS else None)
+        protected_roots = [path_settings.success_folder, path_settings.failed_folder, vault_root]
+        if manager.config.vault.split_scrape_enabled:
+            protected_roots.append(resolve_flat_video_dir_core(path_settings.success_folder))
+        for protected in protected_roots:
             if protected != movie_path and protected not in ignore_dirs:
                 ignore_dirs.append(protected)
         softlink_path = path_settings.softlink_path
@@ -678,7 +690,14 @@ class Scraper:
         # 显示json_data内容
         show_movie_info(file_info, res)
 
-        # 生成输出文件夹和输出文件的路径
+        # 判断是否启用「三目录分离刮削（A→B纯视频平铺 + C元数据与.strm）」
+        split_mode = bool(manager.config.vault.split_scrape_enabled and manager.config.main_mode == 1)
+        metadata_output_root = (
+            resolve_vault_dir_core(SAFE_DIRS[0] if SAFE_DIRS else None) if split_mode else success_folder
+        )
+        flat_video_dir = resolve_flat_video_dir_core(success_folder) if split_mode else None
+
+        # 生成输出文件夹和输出文件的路径（分离模式下元数据全部落入目录 C）
         (
             folder_new_path,
             file_new_path,
@@ -690,7 +709,29 @@ class Scraper:
             poster_final_path,
             thumb_final_path,
             fanart_final_path,
-        ) = get_output_name(file_info, res, success_folder, file_ex)
+        ) = get_output_name(file_info, res, metadata_output_root, file_ex)
+
+        strm_new_path: Path | None = None
+        if split_mode and flat_video_dir is not None:
+            flat_video_dir.mkdir(parents=True, exist_ok=True)
+            desired_stem = (
+                build_clean_flat_video_stem(
+                    res.number or file_info.number,
+                    original_stem=file_path.stem,
+                    has_sub=file_info.has_sub,
+                    mosaic=res.mosaic or file_info.mosaic,
+                    cd_part=file_info.cd_part,
+                )
+                if manager.config.vault.rename_flat_video
+                else file_path.stem
+            )
+            file_new_path = resolve_unique_flat_target(
+                flat_video_dir,
+                desired_stem,
+                file_ex,
+                source_path=file_path,
+            )
+            strm_new_path = nfo_new_path.with_suffix(".strm")
 
         # 判断输出文件的路径是否重复
         if manager.config.soft_link == 0:
@@ -821,9 +862,18 @@ class Scraper:
         # self.move_trailer_video(folder_old_path, folder_new_path, file_name, naming_rule)
         await move_other_file(res.number, folder_old_path, folder_new_path, file_name, naming_rule)
 
-        # 移动文件
+        # 移动文件（分离模式下仅把纯视频平铺移入目录 B，并往目录 C 写入 .strm 影子指针）
         if not await move_movie(other, file_info, file_path, file_new_path):
             return None, None
+        if split_mode and strm_new_path is not None:
+            strm_target = apply_strm_path_mappings(
+                file_new_path.as_posix(),
+                manager.config.vault.path_mappings or [],
+            )
+            async with aiofiles.open(strm_new_path, "w", encoding="utf-8") as sf:
+                await sf.write(strm_target + "\n")
+            file_info.folder_path = folder_new_path
+            LogBuffer.log().write(f"\n 🔗 [Vault .strm] {strm_new_path} -> {strm_target}")
         await save_success_list(file_path, file_new_path)  # 保存成功列表
 
         # 创建软链接及复制文件

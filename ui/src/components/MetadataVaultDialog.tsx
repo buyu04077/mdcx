@@ -24,12 +24,14 @@ import {
   apiArchiveNumbersToVault,
   apiBindVideosToVault,
   apiDeleteVaultItems,
+  apiFlattenVaultVideos,
   apiGetVaultConfig,
   apiListVaultItems,
   apiMigrateLegacyToVault,
   apiRewriteVaultStrmPrefix,
   apiUpdateVaultConfig,
   type BindVideosResponse,
+  type FlattenVideosResponse,
   type MigrateLegacyResponse,
   type RewritePrefixResponse,
   type VaultConfigData,
@@ -61,7 +63,7 @@ interface MetadataVaultDialogProps {
 
 type VaultTab = "browse" | "archive" | "bind" | "setup";
 type ItemStatusFilter = "all" | "linked" | "metadata_only" | "broken" | "placeholder";
-type PickerKind = "vaultDir" | "addVideoDir" | "legacySrc" | null;
+type PickerKind = "vaultDir" | "videoOutDir" | "addVideoDir" | "legacySrc" | "flattenTarget" | null;
 
 const DEFAULT_VAULT_CFG: VaultConfigData = {
   vault_dir: "",
@@ -71,6 +73,9 @@ const DEFAULT_VAULT_CFG: VaultConfigData = {
   placeholder_target: "",
   sync_subtitles: true,
   organize_by_actor: true,
+  split_scrape_enabled: false,
+  video_output_dir: "",
+  rename_flat_video: true,
 };
 
 function vaultItemToQueueItem(v: VaultItemInfo): ScrapeQueueItem {
@@ -132,10 +137,15 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
   const [newPrefix, setNewPrefix] = useState("");
   const [rewriteRes, setRewriteRes] = useState<RewritePrefixResponse | null>(null);
 
-  // Tab 4: Legacy split migration
+  // Tab 4: Legacy split migration & Directory B flatten helper
   const [legacySrcDir, setLegacySrcDir] = useState("");
   const [legacyOverwrite, setLegacyOverwrite] = useState(false);
   const [migrateRes, setMigrateRes] = useState<MigrateLegacyResponse | null>(null);
+  const [flattenDir, setFlattenDir] = useState("");
+  const [flattenRename, setFlattenRename] = useState(true);
+  const [flattenCleanSidecars, setFlattenCleanSidecars] = useState(true);
+  const [flattenRebind, setFlattenRebind] = useState(true);
+  const [flattenRes, setFlattenRes] = useState<FlattenVideosResponse | null>(null);
 
   const { mutateAsync: fetchConfig } = useMutation({ mutationFn: apiGetVaultConfig });
   const { mutateAsync: saveConfigApi, isPending: savingCfg } = useMutation({ mutationFn: apiUpdateVaultConfig });
@@ -144,6 +154,7 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
   const { mutateAsync: bindApi, isPending: binding } = useMutation({ mutationFn: apiBindVideosToVault });
   const { mutateAsync: rewriteApi, isPending: rewriting } = useMutation({ mutationFn: apiRewriteVaultStrmPrefix });
   const { mutateAsync: migrateApi, isPending: migrating } = useMutation({ mutationFn: apiMigrateLegacyToVault });
+  const { mutateAsync: flattenApi, isPending: flattening } = useMutation({ mutationFn: apiFlattenVaultVideos });
   const { mutateAsync: deleteApi, isPending: deleting } = useMutation({ mutationFn: apiDeleteVaultItems });
 
   const refreshAll = useCallback(async () => {
@@ -274,6 +285,26 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
       if (!dryRun) await refreshAll();
     } catch (e) {
       showError(`分家迁移失败：${e}`);
+    }
+  };
+
+  const handleFlattenVideos = async (dryRun: boolean) => {
+    showInfo(dryRun ? "正在预演目录 B 平铺与旧旁车清理计划..." : "正在平铺目录 B 纯视频并自动重绑 .strm...");
+    try {
+      const resp = await flattenApi({
+        target_dir: flattenDir.trim(),
+        dry_run: dryRun,
+        rename_by_number: flattenRename,
+        clean_legacy_sidecars: flattenCleanSidecars,
+        rebind_vault_strms: flattenRebind,
+        refresh_emby: !dryRun,
+      });
+      setFlattenRes(resp);
+      if (resp.errors.length > 0) showError(`${resp.message}（含 ${resp.errors.length} 项警告）`);
+      else showSuccess(resp.message);
+      if (!dryRun) await refreshAll();
+    } catch (e) {
+      showError(`目录 B 平铺失败：${e}`);
     }
   };
 
@@ -888,8 +919,71 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
               }}
             >
               <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                元数据仓库位置与 Emby 路径映射设置
+                元数据仓库位置与三目录分离刮削（A → B平铺 + C数据）
               </Typography>
+
+              <Box
+                sx={{
+                  p: 1.25,
+                  borderRadius: "12px",
+                  bgcolor: cfgDraft.split_scrape_enabled ? tokens.active : tokens.surfaceSubtle,
+                  border: `1px solid ${cfgDraft.split_scrape_enabled ? tokens.accent : tokens.border}`,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 0.75,
+                }}
+              >
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      checked={cfgDraft.split_scrape_enabled}
+                      onChange={(e) => setCfgDraft({ ...cfgDraft, split_scrape_enabled: e.target.checked })}
+                    />
+                  }
+                  label={
+                    <Typography variant="caption" sx={{ fontWeight: 700, color: cfgDraft.split_scrape_enabled ? tokens.accent : "text.primary" }}>
+                      启用三目录分离刮削（工作台刮削目录 A 时：纯视频平铺进目录 B，资料与 .strm 进目录 C）
+                    </Typography>
+                  }
+                  sx={{ m: 0 }}
+                />
+                {cfgDraft.split_scrape_enabled && (
+                  <>
+                    <Box sx={{ display: "flex", gap: 0.75, alignItems: "center" }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        label="纯视频平铺目录 B（留空默认复用整理成功目录）"
+                        placeholder="留空即自动使用整理成功目录 (JAV_output)"
+                        value={cfgDraft.video_output_dir}
+                        onChange={(e) => setCfgDraft({ ...cfgDraft, video_output_dir: e.target.value })}
+                        slotProps={{ input: { className: "mono" } }}
+                      />
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<FolderIcon sx={{ fontSize: 14 }} />}
+                        onClick={() => setPickerKind("videoOutDir")}
+                        sx={{ flexShrink: 0, py: 0.9 }}
+                      >
+                        选择
+                      </Button>
+                    </Box>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          size="small"
+                          checked={cfgDraft.rename_flat_video}
+                          onChange={(e) => setCfgDraft({ ...cfgDraft, rename_flat_video: e.target.checked })}
+                        />
+                      }
+                      label={<Typography variant="caption">平铺进目录 B 时按番号规范重命名（如 SSIS-001-C.mkv，自动防重名）</Typography>}
+                      sx={{ m: 0 }}
+                    />
+                  </>
+                )}
+              </Box>
 
               <Box sx={{ display: "flex", gap: 0.75, alignItems: "center" }}>
                 <TextField
@@ -1127,6 +1221,104 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
                 </Alert>
               )}
             </Box>
+
+            {/* Step 2: Directory B Safe Flatten & Cleanup Helper */}
+            <Box
+              sx={{
+                p: 1.75,
+                borderRadius: "16px",
+                bgcolor: tokens.surface,
+                border: `1px solid ${tokens.border}`,
+                display: "flex",
+                flexDirection: "column",
+                gap: 1.1,
+              }}
+            >
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                第二步：目录 B 一键平铺纯视频 & 安全清理旧旁车
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                确认上方老库已迁入目录 C 且 Emby 识别无误后，可将目录 B 嵌套子目录里的视频平铺到目录 B 根部、清理已确认迁入目录 C 的旧 .nfo/封面与空目录（未迁入目录 C 的旧资料自动跳过保护），并一键重绑全部 .strm。
+              </Typography>
+
+              <Box sx={{ display: "flex", gap: 0.75, alignItems: "center" }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  label="待平铺的目录 B（留空默认整理成功目录）"
+                  placeholder="例如 /media/JAV_output"
+                  value={flattenDir}
+                  onChange={(e) => setFlattenDir(e.target.value)}
+                  slotProps={{ input: { className: "mono" } }}
+                />
+                <Button size="small" variant="outlined" onClick={() => setPickerKind("flattenTarget")} sx={{ flexShrink: 0, py: 0.9 }}>
+                  选择
+                </Button>
+              </Box>
+
+              <Box sx={{ display: "flex", flexDirection: "column", gap: 0.35 }}>
+                <FormControlLabel
+                  control={<Switch size="small" checked={flattenRename} onChange={(e) => setFlattenRename(e.target.checked)} />}
+                  label={<Typography variant="caption">平铺时按番号规范重命名（如 SSIS-001.mp4 / SSIS-001-C.mkv）</Typography>}
+                  sx={{ m: 0 }}
+                />
+                <FormControlLabel
+                  control={
+                    <Switch
+                      size="small"
+                      checked={flattenCleanSidecars}
+                      onChange={(e) => setFlattenCleanSidecars(e.target.checked)}
+                    />
+                  }
+                  label={<Typography variant="caption">清理目录 B 中已迁入目录 C 的旧 .nfo / 封面 / 剧照与空子目录</Typography>}
+                  sx={{ m: 0 }}
+                />
+                <FormControlLabel
+                  control={<Switch size="small" checked={flattenRebind} onChange={(e) => setFlattenRebind(e.target.checked)} />}
+                  label={<Typography variant="caption">平铺完成后自动重绑目录 C 的 .strm 指向并刷新 Emby</Typography>}
+                  sx={{ m: 0 }}
+                />
+              </Box>
+
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+                <Button size="small" variant="outlined" onClick={() => handleFlattenVideos(true)} disabled={flattening} sx={{ borderRadius: 999 }}>
+                  预演平铺计划
+                </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={() => handleFlattenVideos(false)}
+                  disabled={flattening}
+                  sx={{ borderRadius: 999, fontWeight: 700, color: "#fff", "&:hover": { color: "#fff" } }}
+                >
+                  {flattening ? "执行中..." : "确认平铺目录 B 并重绑 .strm"}
+                </Button>
+              </Box>
+
+              {flattenRes && (
+                <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
+                  <Alert
+                    severity={flattenRes.errors.length > 0 || flattenRes.skipped_unmigrated_dirs.length > 0 ? "warning" : "success"}
+                    sx={{ borderRadius: "12px" }}
+                  >
+                    {flattenRes.message}
+                  </Alert>
+                  {flattenRes.samples.slice(0, 12).map((s) => (
+                    <Box
+                      key={`${s.source_path}-${s.dest_path}`}
+                      sx={{ px: 1, py: 0.55, borderRadius: "8px", bgcolor: tokens.surfaceSubtle }}
+                    >
+                      <Typography variant="caption" className="mono" sx={{ display: "block", fontSize: "0.66rem", color: "text.disabled", wordBreak: "break-all" }}>
+                        {s.source_path}
+                      </Typography>
+                      <Typography variant="caption" className="mono" sx={{ display: "block", fontSize: "0.68rem", fontWeight: 700, color: s.will_move_or_rename ? tokens.accent : tokens.ok, wordBreak: "break-all" }}>
+                        → {s.dest_path}
+                      </Typography>
+                    </Box>
+                  ))}
+                </Box>
+              )}
+            </Box>
           </Box>
         )}
       </DialogContent>
@@ -1149,6 +1341,7 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
               const picked = paths[0];
               if (picked) {
                 if (pickerKind === "vaultDir") setCfgDraft((p) => ({ ...p, vault_dir: picked }));
+                if (pickerKind === "videoOutDir") setCfgDraft((p) => ({ ...p, video_output_dir: picked }));
                 if (pickerKind === "addVideoDir") {
                   setCfgDraft((p) => ({
                     ...p,
@@ -1156,6 +1349,7 @@ export function MetadataVaultDialog({ open, onClose, onInspectItem }: MetadataVa
                   }));
                 }
                 if (pickerKind === "legacySrc") setLegacySrcDir(picked);
+                if (pickerKind === "flattenTarget") setFlattenDir(picked);
               }
               setPickerKind(null);
             }}

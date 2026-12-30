@@ -223,3 +223,193 @@ def test_vault_legacy_migration_and_safe_delete_boundaries(vault_env):
     assert len(del_data["errors"]) == 1  # old_movie_dir 被拒绝删除
     assert old_vid.is_file()  # 外部原视频安然无恙
     assert client.get("/api/v1/studio/vault/items").json()["total"] == 0
+
+
+def test_vault_flatten_directory_b_with_unmigrated_guard_and_rebind(vault_env):
+    client, _tmp_path, vault_dir, _raw_videos, legacy_dir = vault_env
+
+    # 配置前缀映射：把目录 B 映射为 Emby 的 /emby_b
+    manager.config.vault.path_mappings = [
+        VaultPathMapping(source_prefix=legacy_dir.as_posix(), target_prefix="/emby_b")
+    ]
+
+    # 电影 1：IPX-555（带中字，将先迁入目录 C）
+    m1_dir = legacy_dir / "桥本有菜" / "IPX-555"
+    m1_dir.mkdir(parents=True)
+    (m1_dir / "abc.com@IPX-555-C.mp4").write_bytes(b"v" * 2048)
+    (m1_dir / "IPX-555.nfo").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><movie><num>IPX-555</num><title>已迁老片</title>'
+        "<actor><name>桥本有菜</name></actor></movie>",
+        encoding="utf-8",
+    )
+    (m1_dir / "poster.jpg").write_bytes(_FAKE_JPEG)
+
+    # 先迁移 IPX-555 进目录 C
+    r_mig = client.post(
+        "/api/v1/studio/vault/migrate-legacy",
+        json={"source_dir": str(legacy_dir), "dry_run": False, "refresh_emby": False},
+    )
+    assert r_mig.status_code == 200
+    assert r_mig.json()["migrated_count"] == 1
+
+    # 电影 2：SONE-888（尚未迁入目录 C，用于测试安全护栏绝不删未迁移旧 NFO！）
+    m2_dir = legacy_dir / "河北彩花" / "SONE-888"
+    m2_dir.mkdir(parents=True)
+    (m2_dir / "raw_SONE-888.mkv").write_bytes(b"v" * 2048)
+    (m2_dir / "SONE-888.nfo").write_text(
+        '<?xml version="1.0" encoding="utf-8"?><movie><num>SONE-888</num><title>未迁老片</title>'
+        "<actor><name>河北彩花</name></actor></movie>",
+        encoding="utf-8",
+    )
+
+    # 1) 预演平铺
+    r_dry = client.post(
+        "/api/v1/studio/vault/flatten-videos",
+        json={
+            "target_dir": str(legacy_dir),
+            "dry_run": True,
+            "rename_by_number": True,
+            "clean_legacy_sidecars": True,
+            "rebind_vault_strms": True,
+        },
+    )
+    assert r_dry.status_code == 200, r_dry.text
+    dry = r_dry.json()
+    assert dry["total_videos"] == 2
+    assert dry["moved_count"] == 2
+    assert len(dry["skipped_unmigrated_dirs"]) == 1  # 保护 SONE-888 未迁目录
+
+    # 2) 正式执行平铺 + 安全清理 + 自动重绑目录 C 的 .strm
+    r_go = client.post(
+        "/api/v1/studio/vault/flatten-videos",
+        json={
+            "target_dir": str(legacy_dir),
+            "dry_run": False,
+            "rename_by_number": True,
+            "clean_legacy_sidecars": True,
+            "rebind_vault_strms": True,
+            "refresh_emby": False,
+        },
+    )
+    assert r_go.status_code == 200, r_go.text
+    go = r_go.json()
+    assert go["moved_count"] == 2
+    assert go["rebound_strms"] == 1
+    assert len(go["skipped_unmigrated_dirs"]) == 1
+
+    # 验证两个视频均按番号规范平铺到了目录 B 根部
+    assert (legacy_dir / "IPX-555-C.mp4").is_file()
+    assert (legacy_dir / "SONE-888.mkv").is_file()
+
+    # 已迁移的 IPX-555 旧子目录与旁车已被清理干净；未迁移的 SONE-888 旧 NFO 被安全保留！
+    assert not m1_dir.exists()
+    assert (m2_dir / "SONE-888.nfo").is_file()
+
+    # 验证目录 C 里的 IPX-555.strm 已自动更新指向平铺后的新路径 /emby_b/IPX-555-C.mp4
+    vault_items = client.get("/api/v1/studio/vault/items").json()["items"]
+    assert len(vault_items) == 1
+    assert vault_items[0]["status"] == "linked"
+    assert vault_items[0]["strm_target"] == "/emby_b/IPX-555-C.mp4"
+
+
+def test_split_scrape_moves_flat_video_to_b_and_metadata_strm_to_c(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """验证 A→B(纯视频平铺规范改名)+C(元数据+.strm) 完整分离刮削核心路径。"""
+    import asyncio
+
+    from mdcx.core import scraper as scraper_mod
+
+    dir_a = tmp_path / "dir_a_incoming"
+    dir_b = tmp_path / "dir_b_videos"
+    dir_c = tmp_path / "dir_c_vault"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    dir_c.mkdir()
+
+    src_vid = dir_a / "hhd800.com@SSIS-321.mkv"
+    src_vid.write_bytes(b"v" * 2048)
+    src_sub = dir_a / "hhd800.com@SSIS-321.srt"
+    src_sub.write_text("1\n00:00:01,000 --> 00:00:02,000\n中字测试\n", encoding="utf-8")
+
+    orig_cfg = manager.config.model_copy(deep=True)
+    monkeypatch.setattr(manager, "_path", tmp_path / "config.json")
+    monkeypatch.setattr(manager, "data_folder", tmp_path)
+    monkeypatch.setattr(manager, "write_mark_file", lambda _p: None)
+    monkeypatch.setattr(scraper_mod, "SAFE_DIRS", [tmp_path])
+
+    manager.config = Config(
+        media_path=str(dir_a),
+        media_paths=[str(dir_a)],
+        success_output_folder=str(dir_b),
+        failed_output_folder=str(tmp_path / "failed"),
+        file_size=0.0,
+        download_files=[],  # 单测跳过外网图片下载，专注验证 NFO + 字幕 + 视频分离落盘与 .strm
+        vault=VaultConfig(
+            vault_dir=str(dir_c),
+            video_output_dir=str(dir_b),
+            path_mappings=[VaultPathMapping(source_prefix=dir_b.as_posix(), target_prefix="/emby_b")],
+            split_scrape_enabled=True,
+            rename_flat_video=True,
+        ),
+    )
+
+    class _FakeFileScraper:
+        def __init__(self, config, provider):
+            pass
+
+        async def run(self, task_input, file_mode):
+            res = CrawlersResult.empty()
+            res.number = "SSIS-321"
+            res.title = "分离刮削测试标题"
+            res.originaltitle = "分离刮削测试标题"
+            res.actors = ["三上悠亚"]
+            res.all_actors = ["三上悠亚"]
+            res.release = "2024-09-01"
+            res.year = "2024"
+            res.studio = "S1"
+            res.series = "分离测试系列"
+            res.mosaic = "有码"
+            return res
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    async def _fake_vid_size(_p):
+        return "1080P", "H264"
+
+    monkeypatch.setattr(scraper_mod, "FileScraper", _FakeFileScraper)
+    monkeypatch.setattr(scraper_mod, "translate_title_outline", _noop)
+    monkeypatch.setattr(scraper_mod, "translate_actor", _noop)
+    monkeypatch.setattr(scraper_mod, "get_video_size", _fake_vid_size)
+    monkeypatch.setattr(scraper_mod, "save_success_list", _noop)
+
+    class _DummyProvider:
+        async def close(self):
+            return None
+
+    try:
+        from mdcx.config.enums import DownloadableFile
+        from mdcx.models.enums import FileMode
+        from mdcx.models.flags import Flags
+
+        manager.config.download_files = [DownloadableFile.NFO]
+        Flags.reset()
+        sc = scraper_mod.Scraper(_DummyProvider())  # type: ignore[arg-type]
+        asyncio.run(sc._run(FileMode.Default, [src_vid]))
+
+        # 1) 纯视频按番号规范重命名并平铺到了目录 B 根部（无任何子文件夹或 NFO）
+        flat_vid = dir_b / "SSIS-321-C.mkv"
+        assert flat_vid.is_file()
+        assert not src_vid.exists()
+        assert list(dir_b.rglob("*.nfo")) == []
+
+        # 2) 全套 NFO + 外挂字幕 + .strm 全部落盘到了目录 C
+        nfos_in_c = list(dir_c.rglob("*.nfo"))
+        strms_in_c = list(dir_c.rglob("*.strm"))
+        subs_in_c = list(dir_c.rglob("*.srt"))
+        assert len(nfos_in_c) == 1
+        assert len(strms_in_c) == 1
+        assert len(subs_in_c) == 1
+        assert strms_in_c[0].read_text(encoding="utf-8").strip() == "/emby_b/SSIS-321-C.mkv"
+    finally:
+        manager.config = orig_cfg
+

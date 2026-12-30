@@ -1071,6 +1071,9 @@ export interface VaultConfigData {
   placeholder_target: string;
   sync_subtitles: boolean;
   organize_by_actor: boolean;
+  split_scrape_enabled: boolean;
+  video_output_dir: string;
+  rename_flat_video: boolean;
 }
 
 export interface VaultConfigResponse {
@@ -1291,6 +1294,48 @@ export async function apiDeleteVaultItems(
   const { data } = await client.delete<Ok<{ deleted: number; errors: string[]; message: string }>, unknown, true>({
     url: "/api/v1/studio/vault/items",
     body: { folder_paths },
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export interface FlattenVideoPreviewItem {
+  number: string;
+  source_path: string;
+  dest_path: string;
+  will_move_or_rename: boolean;
+}
+
+export interface FlattenVideosResponse {
+  dry_run: boolean;
+  target_dir: string;
+  total_videos: number;
+  moved_count: number;
+  unchanged_count: number;
+  cleaned_sidecar_files: number;
+  removed_empty_dirs: number;
+  skipped_unmigrated_dirs: string[];
+  rebound_strms: number;
+  emby_refreshed: boolean;
+  samples: FlattenVideoPreviewItem[];
+  errors: string[];
+  message: string;
+}
+
+export async function apiFlattenVaultVideos(body: {
+  target_dir?: string;
+  dry_run?: boolean;
+  rename_by_number?: boolean;
+  clean_legacy_sidecars?: boolean;
+  rebind_vault_strms?: boolean;
+  refresh_emby?: boolean;
+}): Promise<FlattenVideosResponse> {
+  const { data } = await client.post<Ok<FlattenVideosResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/flatten-videos",
+    body,
     headers: JSON_HEADERS,
     responseType: "json",
     security: API_SECURITY,

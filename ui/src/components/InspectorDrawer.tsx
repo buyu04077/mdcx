@@ -126,15 +126,30 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
   const previewSrc = localBlobUrl || item.thumbUrl || item.posterUrl || "";
 
   const loadNfo = async () => {
-    const targetPath = item.filePath && item.filePath !== "—" ? item.filePath : item.outputPath;
-    if (!targetPath || targetPath === "—") {
+    const primaryPath = item.filePath && item.filePath !== "—" ? item.filePath : "";
+    const fallbackPath = item.outputPath && item.outputPath !== "—" ? item.outputPath : "";
+    if (!primaryPath && !fallbackPath) {
       setNfoError("当前条目缺少有效本地文件路径，无法定位 NFO。");
       return;
     }
     setNfoLoading(true);
     setNfoError(null);
     try {
-      const data = await apiReadNfo(targetPath);
+      if (primaryPath) {
+        try {
+          const data = await apiReadNfo(primaryPath);
+          setNfoDraft(data);
+          return;
+        } catch (primaryErr) {
+          if (fallbackPath && fallbackPath !== primaryPath) {
+            const data = await apiReadNfo(fallbackPath);
+            setNfoDraft(data);
+            return;
+          }
+          throw primaryErr;
+        }
+      }
+      const data = await apiReadNfo(fallbackPath);
       setNfoDraft(data);
     } catch (e) {
       setNfoDraft(null);
