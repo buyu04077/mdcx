@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Security
 
 from ...dependencies import api_key_header
+from .collections import router as collections_router
 from .config import router as config_router
 from .files import router as files_router
 from .history import router as history_router
@@ -21,5 +22,6 @@ api.include_router(network_router)
 api.include_router(webdav_router)
 api.include_router(scheduler_router)
 api.include_router(studio_router)
+api.include_router(collections_router)
 api.include_router(history_router)
 api.include_router(vpn_router)

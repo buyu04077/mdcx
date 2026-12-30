@@ -958,3 +958,100 @@ export async function apiQueryActorMissingRadar(body: {
   });
   return data;
 }
+
+// ==================== Emby / Jellyfin 智能合集引擎 ====================
+
+export interface CollectionMovieItem {
+  key: string;
+  number: string;
+  title: string;
+  originaltitle: string;
+  raw_series: string;
+  studio: string;
+  actor: string;
+  release: string;
+  nfo_path: string;
+  emby_id: string;
+  in_emby_collection: boolean;
+}
+
+export interface CollectionCandidateGroup {
+  id: string;
+  name: string;
+  normalized_key: string;
+  source: "nfo_series" | "number_prefix" | "title_cluster" | "ai_cluster";
+  source_label: string;
+  merged_variants: string[];
+  existing_emby_id: string;
+  existing_emby_name: string;
+  status: "need_create" | "need_update" | "synced" | "local_only";
+  total_count: number;
+  emby_matched_count: number;
+  already_in_emby_count: number;
+  missing_in_emby_count: number;
+  local_nfo_count: number;
+  items: CollectionMovieItem[];
+}
+
+export interface CollectionScanResponse {
+  emby_connected: boolean;
+  emby_message: string;
+  llm_configured: boolean;
+  ai_used: boolean;
+  ai_message: string;
+  scanned_local_nfos: number;
+  scanned_emby_movies: number;
+  existing_emby_collections: number;
+  unassigned_movies_count: number;
+  candidate_groups: CollectionCandidateGroup[];
+}
+
+export interface CollectionApplyResponse {
+  created_collections: number;
+  updated_collections: number;
+  added_emby_items: number;
+  updated_nfos: number;
+  emby_refreshed: boolean;
+  errors: string[];
+  message: string;
+}
+
+export async function apiScanEmbyCollections(body?: {
+  min_items?: number;
+  include_nfo_series?: boolean;
+  include_number_prefix?: boolean;
+  include_title_cluster?: boolean;
+  use_ai_cluster?: boolean;
+  target_dir?: string;
+}): Promise<CollectionScanResponse> {
+  const { data } = await client.post<Ok<CollectionScanResponse>, unknown, true>({
+    url: "/api/v1/studio/collections/scan",
+    body: body ?? {},
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiApplyEmbyCollections(body: {
+  collections: {
+    name: string;
+    existing_emby_id?: string;
+    items: { number: string; emby_id: string; nfo_path: string }[];
+  }[];
+  sync_emby: boolean;
+  write_nfo: boolean;
+  refresh_emby?: boolean;
+}): Promise<CollectionApplyResponse> {
+  const { data } = await client.post<Ok<CollectionApplyResponse>, unknown, true>({
+    url: "/api/v1/studio/collections/apply",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

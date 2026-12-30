@@ -36,6 +36,7 @@ import { FileBrowser } from "@/components/FileBrowser";
 import { HistoryDialog } from "@/components/HistoryDialog";
 import { InspectorDrawer } from "@/components/InspectorDrawer";
 import { ActorRadarDialog } from "@/components/ActorRadarDialog";
+import { EmbyCollectionsDialog } from "@/components/EmbyCollectionsDialog";
 import { LibraryAuditDialog } from "@/components/LibraryAuditDialog";
 import { MultiSourcePickerDialog } from "@/components/MultiSourcePicker";
 import { ScrapePreviewDialog } from "@/components/ScrapePreviewDialog";
@@ -132,6 +133,7 @@ function WorkbenchPage() {
   const [auditDialogOpen, setAuditDialogOpen] = useState(false);
   const [multiSourceDialogOpen, setMultiSourceDialogOpen] = useState(false);
   const [actorRadarDialogOpen, setActorRadarDialogOpen] = useState(false);
+  const [collectionsDialogOpen, setCollectionsDialogOpen] = useState(false);
 
   const counts = useMemo(
     () => ({
@@ -748,6 +750,18 @@ function WorkbenchPage() {
           />
           <Chip
             size="small"
+            onClick={() => setCollectionsDialogOpen(true)}
+            label="Emby 智能合集"
+            sx={{
+              height: 24,
+              fontSize: "0.7rem",
+              fontWeight: 700,
+              bgcolor: tokens.active,
+              color: tokens.accent,
+            }}
+          />
+          <Chip
+            size="small"
             onClick={() => setHistoryDialogOpen(true)}
             label={`历史 ${historyRunsCount} 批`}
             sx={{ height: 24, fontSize: "0.7rem", bgcolor: tokens.surfaceSubtle, color: "text.secondary" }}
@@ -1181,6 +1195,8 @@ function WorkbenchPage() {
       <MultiSourcePickerDialog open={multiSourceDialogOpen} onClose={() => setMultiSourceDialogOpen(false)} />
 
       <ActorRadarDialog open={actorRadarDialogOpen} onClose={() => setActorRadarDialogOpen(false)} />
+
+      <EmbyCollectionsDialog open={collectionsDialogOpen} onClose={() => setCollectionsDialogOpen(false)} />
     </Box>
   );
 }

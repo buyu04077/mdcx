@@ -19,9 +19,15 @@ from mdcx.config.resources import resources
 from mdcx.core.scraper import again_search, load_remain_list, start_new_scrape
 from mdcx.models.enums import FileMode
 from mdcx.models.flags import Flags
-from mdcx.server.config import SAFE_DIRS
 from mdcx.server.signals import signal as server_signal
-from mdcx.storage import WebDavError, format_webdav_uri, is_webdav_uri, normalize_webdav_uri, parse_webdav_uri, webdav_registry
+from mdcx.storage import (
+    WebDavError,
+    format_webdav_uri,
+    is_webdav_uri,
+    normalize_webdav_uri,
+    parse_webdav_uri,
+    webdav_registry,
+)
 from mdcx.tools.emby_actor_image import refresh_emby_library, test_emby_connection, update_emby_actor_photo
 from mdcx.tools.emby_actor_info import creat_kodi_actors, show_emby_actor_list, update_emby_actor_info
 from mdcx.tools.missing import check_missing_number
@@ -286,6 +292,15 @@ def _parse_nfo_xml_bytes(xml_bytes: bytes, nfo_path_str: str) -> NfoData:
     if not tags:
         tags = [(g.text or "").strip() for g in root.findall("genre") if (g.text or "").strip()]
 
+    actor_set_names = set(actors)
+    series_val = get_text("series")
+    if not series_val:
+        for set_el in root.findall("set"):
+            sname = (set_el.findtext("name") or set_el.text or "").strip()
+            if sname and sname not in actor_set_names:
+                series_val = sname
+                break
+
     return NfoData(
         nfo_path=nfo_path_str,
         number=get_text("num") or get_text("id"),
@@ -296,7 +311,7 @@ def _parse_nfo_xml_bytes(xml_bytes: bytes, nfo_path_str: str) -> NfoData:
         release=get_text("release") or get_text("releasedate") or get_text("premiered"),
         runtime=get_text("runtime"),
         studio=get_text("studio") or get_text("maker"),
-        series=get_text("set") or get_text("series"),
+        series=series_val,
         tag=",".join(tags),
         outline=get_text("outline") or get_text("plot"),
         originalplot=get_text("originalplot"),
@@ -331,6 +346,22 @@ def _update_nfo_xml_bytes(existing_xml: bytes, body: NfoData) -> bytes:
         set_text("originalplot", body.originalplot)
     if body.series:
         set_text("series", body.series)
+        actor_names_set = {a.strip() for a in re.split(r"[,，/]", body.actor) if a.strip()}
+        old_sets = list(root.findall("set"))
+        kept_actor_sets: list[str] = []
+        for s_el in old_sets:
+            sname = (s_el.findtext("name") or s_el.text or "").strip()
+            if sname and sname in actor_names_set and sname != body.series:
+                kept_actor_sets.append(sname)
+            root.remove(s_el)
+        # 系列 <set> 置于首位，确保 Emby 优先识别为系列合集
+        series_set_el = etree.SubElement(root, "set")
+        series_name_el = etree.SubElement(series_set_el, "name")
+        series_name_el.text = body.series
+        for aname in kept_actor_sets:
+            a_set_el = etree.SubElement(root, "set")
+            a_name_el = etree.SubElement(a_set_el, "name")
+            a_name_el.text = aname
 
     for old_actor in list(root.findall("actor")):
         root.remove(old_actor)

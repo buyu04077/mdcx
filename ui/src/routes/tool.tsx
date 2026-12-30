@@ -48,6 +48,7 @@ import {
 import { WebsiteSchema } from "@/client/schemas.gen";
 import type { Website } from "@/client/types.gen";
 import { ActorRadarDialog } from "@/components/ActorRadarDialog";
+import { EmbyCollectionsDialog } from "@/components/EmbyCollectionsDialog";
 import { FileBrowser } from "@/components/FileBrowser";
 import {
   CloseIcon,
@@ -117,6 +118,7 @@ function ToolComponent() {
 
   // 06 演员工具全集
   const [actorListMode, setActorListMode] = useState<0 | 1 | 2>(0);
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
   const completeActors = useMutation(completeActorsMutation());
   const actorInfoMut = useMutation({ mutationFn: apiCompleteActorInfo });
   const actorPhotoMut = useMutation({ mutationFn: apiCompleteActorPhoto });
@@ -738,6 +740,14 @@ function ToolComponent() {
             {/* Emby / Jellyfin Actions */}
             <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
               <Button
+                variant="contained"
+                size="small"
+                onClick={() => setCollectionsOpen(true)}
+                sx={{ color: "#fff", "&:hover": { color: "#fff" } }}
+              >
+                Emby 智能合集引擎
+              </Button>
+              <Button
                 variant="outlined"
                 size="small"
                 onClick={() =>
@@ -952,6 +962,8 @@ function ToolComponent() {
         onClose={() => setActorRadarOpen(false)}
         initialActor={missingActors.split(/[,，]/)[0]?.trim() || ""}
       />
+
+      <EmbyCollectionsDialog open={collectionsOpen} onClose={() => setCollectionsOpen(false)} />
     </Box>
   );
 }
