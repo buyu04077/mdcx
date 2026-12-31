@@ -10,7 +10,6 @@ import {
   DialogTitle,
   FormControl,
   IconButton,
-  InputAdornment,
   MenuItem,
   Paper,
   Select,
@@ -18,19 +17,15 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { Form } from "@rjsf/mui";
-import type { RJSFSchema, UiSchema } from "@rjsf/utils";
-import validator from "@rjsf/validator-ajv8";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AxiosError } from "axios";
-import { useEffect, useMemo, useState } from "react";
-import { apiListConfigs } from "@/api/studioApi";
+import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { apiListConfigs, type VaultConfigData } from "@/api/studioApi";
+import { apiGetVpnStatus } from "@/api/vpnApi";
 import {
   createConfigMutation,
   deleteConfigMutation,
-  getConfigSchemaOptions,
-  getConfigUiSchemaOptions,
   getCurrentConfigOptions,
   getCurrentConfigQueryKey,
   resetConfigMutation,
@@ -38,275 +33,173 @@ import {
   updateConfigMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { Config } from "@/client/types.gen";
-import { ConfigTransferDialog } from "@/components/ConfigTransferDialog";
-import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
-import { fields } from "@/components/form";
 import {
   ChevronRightIcon,
   CloseIcon,
   DownloadIcon,
+  FolderIcon,
+  GlobeIcon,
   InfoCircleIcon,
+  MonitorIcon,
+  MoonIcon,
   PlusIcon,
   RefreshIcon,
-  SearchIcon,
+  ServerIcon,
+  ShieldIcon,
+  SlidersIcon,
+  SparklesIcon,
+  SunIcon,
   TrashIcon,
   UploadIcon,
-  WrenchIcon,
+  ZapIcon,
 } from "@/components/ObsidianIcons";
-import { SchedulerCard } from "@/components/SchedulerCard";
-import { SimpleSettingsView } from "@/components/SimpleSettingsView";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
+
+const SimpleSettingsView = lazy(() =>
+  import("@/components/SimpleSettingsView").then((m) => ({ default: m.SimpleSettingsView })),
+);
+const ExpertSettingsPanel = lazy(() =>
+  import("@/components/ExpertSettingsPanel").then((m) => ({ default: m.ExpertSettingsPanel })),
+);
+const ConfigTransferDialog = lazy(() =>
+  import("@/components/ConfigTransferDialog").then((m) => ({ default: m.ConfigTransferDialog })),
+);
+const SchedulerCard = lazy(() =>
+  import("@/components/SchedulerCard").then((m) => ({ default: m.SchedulerCard })),
+);
 
 export const Route = createFileRoute("/settings")({
   component: SettingsComponent,
 });
 
-interface SettingCategory {
-  id: string;
-  label: string;
-  desc: string;
-  keys: string[];
+type SettingsSubPage = null | "dirs" | "emby" | "rules" | "automation" | "expert";
+
+const SUB_PAGE_META: Record<Exclude<SettingsSubPage, null>, { title: string; subtitle: string }> = {
+  dirs: {
+    title: "A / B / C 三目录与分离刮削",
+    subtitle: "统一配置待刮削目录 A、纯视频目录 B、元数据仓库 C 与 .strm 映射",
+  },
+  emby: {
+    title: "Emby / Jellyfin 与站点凭据",
+    subtitle: "媒体服务器直连地址、演员头像联动与 JavDB/JavBus Cookie 检测",
+  },
+  rules: {
+    title: "命名模板、翻译与刮削风格",
+    subtitle: "预设模板、文件命名预览、角标水印与 LLM/DeepL 翻译配置",
+  },
+  automation: {
+    title: "定时巡检与运行参数",
+    subtitle: "后台定时巡检计划、并发线程数、最小过滤大小与超时重试",
+  },
+  expert: {
+    title: "全部 140+ 专家参数",
+    subtitle: "按分类检索并微调底层全部 JSON Schema 参数",
+  },
+};
+
+function SettingRow({
+  icon,
+  iconBg,
+  iconColor,
+  title,
+  subtitle,
+  rightText,
+  rightAccent,
+  onClick,
+  isLast = false,
+}: {
+  icon: ReactNode;
+  iconBg: string;
+  iconColor: string;
+  title: string;
+  subtitle: string;
+  rightText?: string;
+  rightAccent?: string;
+  onClick: () => void;
+  isLast?: boolean;
+}) {
+  const { resolvedMode } = useTheme();
+  const tokens = OBSIDIAN_TOKENS[resolvedMode];
+
+  return (
+    <Box
+      onClick={onClick}
+      sx={{
+        px: 1.75,
+        py: 1.45,
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 1.25,
+        borderBottom: isLast ? "none" : `1px solid ${tokens.border}`,
+        "&:hover": { bgcolor: tokens.hover },
+      }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0, flex: 1 }}>
+        <Box
+          sx={{
+            width: 34,
+            height: 34,
+            borderRadius: "11px",
+            bgcolor: iconBg,
+            color: iconColor,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          {icon}
+        </Box>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography variant="body2" sx={{ fontWeight: 700, lineHeight: 1.3 }}>
+            {title}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block", mt: 0.15 }}>
+            {subtitle}
+          </Typography>
+        </Box>
+      </Box>
+
+      <Box sx={{ display: "flex", alignItems: "center", gap: 0.65, flexShrink: 0, maxWidth: "42%" }}>
+        {rightText && (
+          <Typography
+            variant="caption"
+            noWrap
+            sx={{
+              fontWeight: 600,
+              fontSize: "0.72rem",
+              color: rightAccent || "text.secondary",
+            }}
+          >
+            {rightText}
+          </Typography>
+        )}
+        <ChevronRightIcon sx={{ fontSize: 15, color: "text.disabled", flexShrink: 0 }} />
+      </Box>
+    </Box>
+  );
 }
 
-const DEPRECATED_DESKTOP_KEYS = new Set(["window_title", "show_poster", "timed_interval"]);
-
-const WORKFLOW_CARD_KEYS = new Set([
-  "media_path",
-  "media_paths",
-  "success_output_folder",
-  "failed_output_folder",
-  "drain_source_dir",
-  "drain_leftover_action",
-]);
-
-const CATEGORIES: readonly SettingCategory[] = [
-  {
-    id: "paths",
-    label: "目录与路径",
-    desc: "多选待刮削目录、单选成功/失败输出目录、清空源目录策略与文件类型",
-    keys: [
-      "media_path",
-      "media_paths",
-      "softlink_path",
-      "success_output_folder",
-      "failed_output_folder",
-      "drain_source_dir",
-      "drain_leftover_action",
-      "extrafanart_folder",
-      "media_type",
-      "sub_type",
-      "scrape_softlink_path",
-      "auto_link",
-    ],
-  },
-  {
-    id: "cleaning",
-    label: "清理与过滤",
-    desc: "排除目录、文件名清洗字符、大小阈值与清理策略",
-    keys: [
-      "folders",
-      "string",
-      "file_size",
-      "no_escape",
-      "clean_ext",
-      "clean_name",
-      "clean_contains",
-      "clean_size",
-      "clean_ignore_ext",
-      "clean_ignore_contains",
-      "clean_enable",
-    ],
-  },
-  {
-    id: "scraping",
-    label: "刮削与下载",
-    desc: "并发线程、运行模式、文件移动重命名与下载保留清单",
-    keys: [
-      "thread_number",
-      "thread_time",
-      "javdb_time",
-      "main_mode",
-      "read_mode",
-      "update_mode",
-      "update_a_folder",
-      "update_b_folder",
-      "update_c_filetemplate",
-      "update_d_folder",
-      "update_titletemplate",
-      "soft_link",
-      "success_file_move",
-      "failed_file_move",
-      "success_file_rename",
-      "del_empty_folder",
-      "show_poster",
-      "download_files",
-      "keep_files",
-      "download_hd_pics",
-      "google_used",
-      "google_exclude",
-      "scrape_like",
-    ],
-  },
-  {
-    id: "websites",
-    label: "网站与字段源",
-    desc: "各分类数据源列表、字段优先级与独立站点配置",
-    keys: [
-      "website_single",
-      "website_youma",
-      "website_wuma",
-      "website_suren",
-      "website_fc2",
-      "website_oumei",
-      "website_guochan",
-      "title_sehua",
-      "title_yesjav",
-      "title_sehua_zh",
-      "actor_realname",
-      "outline_format",
-      "field_configs",
-      "site_configs",
-    ],
-  },
-  {
-    id: "translate",
-    label: "翻译与 LLM",
-    desc: "DeepL / OpenAI 兼容 LLM 翻译接口、提示词与速率限制",
-    keys: ["translate_config"],
-  },
-  {
-    id: "naming",
-    label: "命名与 NFO",
-    desc: "文件夹与文件命名模板、NFO 字段、标签与分集规则",
-    keys: [
-      "nfo_include_new",
-      "nfo_tagline",
-      "nfo_tag_include",
-      "nfo_tag_series",
-      "nfo_tag_studio",
-      "nfo_tag_publisher",
-      "nfo_tag_actor",
-      "nfo_tag_actor_contains",
-      "folder_name",
-      "naming_file",
-      "naming_media",
-      "prevent_char",
-      "fields_rule",
-      "suffix_sort",
-      "actor_no_name",
-      "release_rule",
-      "folder_name_max",
-      "file_name_max",
-      "actor_name_max",
-      "actor_name_more",
-      "umr_style",
-      "leak_style",
-      "wuma_style",
-      "youma_style",
-      "cd_name",
-      "cd_char",
-      "pic_simple_name",
-      "trailer_simple_name",
-      "hd_name",
-      "hd_get",
-    ],
-  },
-  {
-    id: "sub_watermark",
-    label: "字幕与水印",
-    desc: "中文字幕识别、自动挂字幕与封面/剧照水印位置规则",
-    keys: [
-      "cnword_char",
-      "cnword_style",
-      "folder_cnword",
-      "file_cnword",
-      "subtitle_folder",
-      "subtitle_add",
-      "subtitle_add_chs",
-      "subtitle_add_rescrape",
-      "poster_mark",
-      "thumb_mark",
-      "fanart_mark",
-      "mark_size",
-      "mark_type",
-      "mark_fixed",
-      "mark_pos",
-      "mark_pos_corner",
-      "mark_pos_sub",
-      "mark_pos_mosaic",
-      "mark_pos_hd",
-    ],
-  },
-  {
-    id: "server",
-    label: "媒体服务器",
-    desc: "Emby / Jellyfin 连接配置、演员头像库与本地数据库",
-    keys: [
-      "server_type",
-      "emby_url",
-      "api_key",
-      "user_id",
-      "emby_on",
-      "use_database",
-      "info_database_path",
-      "gfriends_github",
-      "actor_photo_folder",
-      "actor_photo_kodi_auto",
-    ],
-  },
-  {
-    id: "network_log",
-    label: "网络与日志",
-    desc: "代理地址、超时重试、令牌 Cookie 与日志详细级别",
-    keys: [
-      "use_proxy",
-      "proxy_type",
-      "proxy",
-      "timeout",
-      "retry",
-      "theporndb_api_token",
-      "javdb",
-      "javbus",
-      "show_web_log",
-      "show_from_log",
-      "show_data_log",
-      "save_log",
-    ],
-  },
-  {
-    id: "advanced",
-    label: "高级与开关",
-    desc: "定时任务、间歇休息、功能开关与本地目录映射",
-    keys: [
-      "update_check",
-      "local_library",
-      "actors_name",
-      "netdisk_path",
-      "localdisk_path",
-      "window_title",
-      "switch_on",
-      "timed_interval",
-      "rest_count",
-      "rest_time",
-    ],
-  },
-];
-
 function SettingsComponent() {
-  const { resolvedMode } = useTheme();
+  const { mode, resolvedMode, setMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const { showSuccess, showError } = useToast();
   const queryClient = useQueryClient();
 
   const configQ = useQuery(getCurrentConfigOptions());
-  const schemaQ = useQuery(getConfigSchemaOptions());
-  const uiSchemaQ = useQuery(getConfigUiSchemaOptions());
   const configListQ = useQuery({
     queryKey: ["configList"],
     queryFn: apiListConfigs,
+    retry: false,
+  });
+  const vpnQ = useQuery({
+    queryKey: ["vpnStatus"],
+    queryFn: apiGetVpnStatus,
     retry: false,
   });
 
@@ -316,9 +209,7 @@ function SettingsComponent() {
   const createConfigMut = useMutation(createConfigMutation());
   const deleteConfigMut = useMutation(deleteConfigMutation());
 
-  const [settingsMode, setSettingsMode] = useState<"simple" | "expert">("simple");
-  const [activeCategory, setActiveCategory] = useState<string>(CATEGORIES[0].id);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [subPage, setSubPage] = useState<SettingsSubPage>(null);
   const [draftData, setDraftData] = useState<Record<string, unknown> | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [newProfileOpen, setNewProfileOpen] = useState(false);
@@ -332,80 +223,6 @@ function SettingsComponent() {
       setIsDirty(false);
     }
   }, [configQ.data]);
-
-  const fullSchema = schemaQ.data as RJSFSchema | undefined;
-  const fullUiSchema = (uiSchemaQ.data as UiSchema | undefined) ?? {};
-
-  const categories = useMemo(() => {
-    if (!fullSchema?.properties) return CATEGORIES;
-    const mappedKeys = new Set(CATEGORIES.flatMap((c) => c.keys));
-    const extraKeys = Object.keys(fullSchema.properties).filter(
-      (k) => !mappedKeys.has(k) && !DEPRECATED_DESKTOP_KEYS.has(k),
-    );
-    if (extraKeys.length === 0) return CATEGORIES;
-    return [...CATEGORIES, { id: "other", label: "其他设置", desc: "其余未归类配置字段", keys: extraKeys }];
-  }, [fullSchema]);
-
-  const { slicedSchema, slicedUiSchema, matchedCount } = useMemo(() => {
-    if (!fullSchema?.properties) {
-      return { slicedSchema: null, slicedUiSchema: {}, matchedCount: 0 };
-    }
-    const allProps = fullSchema.properties as Record<string, RJSFSchema>;
-    const q = searchQuery.trim().toLowerCase();
-
-    let targetKeys: string[] = [];
-    if (q) {
-      targetKeys = Object.keys(allProps).filter((key) => {
-        if (DEPRECATED_DESKTOP_KEYS.has(key)) return false;
-        const prop = allProps[key];
-        const title = String(prop?.title || "").toLowerCase();
-        const desc = String(prop?.description || "").toLowerCase();
-        return key.toLowerCase().includes(q) || title.includes(q) || desc.includes(q);
-      });
-    } else {
-      const cat = categories.find((c) => c.id === activeCategory);
-      targetKeys = (cat?.keys || []).filter(
-        (k) =>
-          k in allProps &&
-          !DEPRECATED_DESKTOP_KEYS.has(k) &&
-          !(activeCategory === "paths" && WORKFLOW_CARD_KEYS.has(k)),
-      );
-    }
-
-    const properties: Record<string, RJSFSchema> = {};
-    const uiProps: UiSchema = {};
-    for (const key of targetKeys) {
-      properties[key] = allProps[key];
-      if (key in fullUiSchema) {
-        uiProps[key] = fullUiSchema[key];
-      }
-    }
-
-    const sliced: RJSFSchema = {
-      ...fullSchema,
-      title: "",
-      description: "",
-      properties,
-      required: (fullSchema.required || []).filter((r) => r in properties),
-    };
-
-    return {
-      slicedSchema: sliced,
-      slicedUiSchema: { ...uiProps, "ui:submitButtonOptions": { norender: true } },
-      matchedCount: targetKeys.length,
-    };
-  }, [fullSchema, fullUiSchema, activeCategory, searchQuery, categories]);
-
-  const slicedFormData = useMemo(() => {
-    if (!draftData || !slicedSchema?.properties) return {};
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(slicedSchema.properties)) {
-      if (key in draftData) {
-        out[key] = draftData[key];
-      }
-    }
-    return out;
-  }, [draftData, slicedSchema]);
 
   const handleFormChange = (changedSlice: Record<string, unknown>) => {
     setDraftData((prev) => {
@@ -427,8 +244,12 @@ function SettingsComponent() {
     if (!draftData) return;
     try {
       await updateConfig.mutateAsync({ body: draftData as Config });
-      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
-      await queryClient.invalidateQueries({ queryKey: ["storageRoots"] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() }),
+        queryClient.invalidateQueries({ queryKey: ["storageRoots"] }),
+        queryClient.invalidateQueries({ queryKey: ["vaultConfig"] }),
+        queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] }),
+      ]);
       setIsDirty(false);
       showSuccess("配置已保存");
     } catch (error) {
@@ -490,7 +311,12 @@ function SettingsComponent() {
     }
   };
 
-  if (configQ.isLoading || schemaQ.isLoading || uiSchemaQ.isLoading) {
+  const cycleThemeMode = () => {
+    const next = mode === "light" ? "dark" : mode === "dark" ? "system" : "light";
+    setMode(next);
+  };
+
+  if (configQ.isLoading || !draftData) {
     return (
       <Box sx={{ py: 12, display: "flex", justifyContent: "center" }}>
         <CircularProgress size={24} />
@@ -498,28 +324,146 @@ function SettingsComponent() {
     );
   }
 
-  if (configQ.isError || schemaQ.isError || uiSchemaQ.isError) {
-    return <Alert severity="error">加载配置架构失败，请确认 MDCx 服务端运行正常且 API Key 有效。</Alert>;
+  if (configQ.isError) {
+    return <Alert severity="error">加载配置失败，请确认 MDCx 服务端运行正常且 API Key 有效。</Alert>;
   }
 
-  const currentCatMeta = categories.find((c) => c.id === activeCategory);
   const currentProfile = configListQ.data?.current ?? "config";
   const allProfiles = configListQ.data?.configs ?? [currentProfile];
   const deletableProfiles = allProfiles.filter((n) => n !== currentProfile);
 
+  // Live Summaries for Level-1 Group Rows
+  const mediaPathsCount = (() => {
+    const arr = Array.isArray(draftData.media_paths) ? (draftData.media_paths as string[]).filter(Boolean) : [];
+    if (arr.length > 0) return arr.length;
+    return typeof draftData.media_path === "string" && draftData.media_path.trim() ? 1 : 0;
+  })();
+  const vaultCfg = (draftData.vault as Partial<VaultConfigData> | undefined) ?? {};
+  const splitEnabled = Boolean(vaultCfg.split_scrape_enabled);
+  const embyUrl = String(draftData.emby_url ?? "").trim();
+  const translateCfg = (draftData.translate_config as Record<string, unknown> | undefined) ?? {};
+  const translateBy = Array.isArray(translateCfg.translate_by) ? (translateCfg.translate_by as string[]) : [];
+  const translatorSummary = translateBy[0] ? translateBy[0].toUpperCase() : "未启用翻译";
+  const vpnRunning = Boolean(vpnQ.data?.running);
+  const themeLabel = mode === "light" ? "浅色" : mode === "dark" ? "深色" : "跟随系统";
+
+  // ==================== Level-2 Sub-Page View ====================
+  if (subPage !== null) {
+    const meta = SUB_PAGE_META[subPage];
+    return (
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+        <Paper
+          sx={{
+            p: 1.75,
+            borderRadius: "20px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 0.75,
+            position: "sticky",
+            top: 8,
+            zIndex: 10,
+          }}
+        >
+          <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => setSubPage(null)}
+                sx={{ borderRadius: 999, minWidth: "auto", px: 1.25, flexShrink: 0 }}
+              >
+                ‹ 设置
+              </Button>
+              <Typography variant="subtitle2" noWrap sx={{ fontWeight: 800 }}>
+                {meta.title}
+              </Typography>
+              {isDirty && (
+                <Chip
+                  size="small"
+                  label="未保存"
+                  sx={{
+                    height: 20,
+                    fontSize: "0.66rem",
+                    fontWeight: 700,
+                    bgcolor: "rgba(217, 119, 6, 0.14)",
+                    color: tokens.warn,
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+            </Box>
+
+            <Box sx={{ display: "flex", alignItems: "center", gap: 0.65, flexShrink: 0 }}>
+              {subPage === "expert" && (
+                <Tooltip title="恢复出厂默认配置">
+                  <IconButton size="small" onClick={handleReset} disabled={resetConfig.isPending}>
+                    <RefreshIcon sx={{ fontSize: 15 }} />
+                  </IconButton>
+                </Tooltip>
+              )}
+              <Button
+                variant="contained"
+                size="small"
+                onClick={handleSave}
+                disabled={updateConfig.isPending || !isDirty}
+                sx={{
+                  borderRadius: 999,
+                  px: 1.75,
+                  color: "#ffffff",
+                  "&:hover": { color: "#ffffff" },
+                }}
+              >
+                {updateConfig.isPending ? "保存中..." : "保存配置"}
+              </Button>
+            </Box>
+          </Box>
+          <Typography variant="caption" color="text.secondary">
+            {meta.subtitle}
+          </Typography>
+        </Paper>
+
+        <Suspense
+          fallback={
+            <Box sx={{ py: 8, display: "flex", justifyContent: "center" }}>
+              <CircularProgress size={22} />
+            </Box>
+          }
+        >
+          {subPage === "expert" ? (
+            <ExpertSettingsPanel draftData={draftData} onChange={handleFormChange} onSubmit={handleSave} />
+          ) : (
+            <SimpleSettingsView
+              section={subPage}
+              draftData={draftData}
+              onPatch={handleFormChange}
+              schedulerSlot={
+                subPage === "automation" ? (
+                  <Suspense fallback={null}>
+                    <SchedulerCard />
+                  </Suspense>
+                ) : undefined
+              }
+            />
+          )}
+        </Suspense>
+      </Box>
+    );
+  }
+
+  // ==================== Level-1 Clean fnOS Grouped List ====================
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
-      {/* 1. Scheme A Profile & Mode Switcher Card */}
-      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.5 }}>
-        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+      {/* Top Compact Header & Config Profile Bar */}
+      <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              偏好设置
+            <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.2 }}>
+              设置
             </Typography>
             {isDirty && (
               <Chip
                 size="small"
-                label="未保存"
+                label="有未保存更改"
                 sx={{
                   height: 22,
                   fontSize: "0.7rem",
@@ -531,80 +475,57 @@ function SettingsComponent() {
             )}
           </Box>
 
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 0.65 }}>
+            {isDirty && (
+              <Button
+                variant="contained"
+                size="small"
+                onClick={handleSave}
+                disabled={updateConfig.isPending}
+                sx={{ borderRadius: 999, px: 1.75, color: "#fff", "&:hover": { color: "#fff" } }}
+              >
+                {updateConfig.isPending ? "保存中..." : "保存配置"}
+              </Button>
+            )}
             <Button
               variant="outlined"
               size="small"
-              startIcon={<RefreshIcon sx={{ fontSize: 13 }} />}
-              onClick={handleReset}
-              disabled={resetConfig.isPending}
-              sx={{ borderRadius: 999 }}
+              startIcon={<UploadIcon sx={{ fontSize: 13 }} />}
+              onClick={() => {
+                setTransferTab("import");
+                setTransferOpen(true);
+              }}
+              sx={{ borderRadius: 999, px: 1.25 }}
             >
-              {resetConfig.isPending ? "重置中..." : "重置"}
+              导入
             </Button>
             <Button
-              variant="contained"
+              variant="outlined"
               size="small"
-              onClick={handleSave}
-              disabled={updateConfig.isPending || !isDirty}
-              sx={{ borderRadius: 999, px: 2 }}
+              startIcon={<DownloadIcon sx={{ fontSize: 13 }} />}
+              onClick={() => {
+                setTransferTab("export");
+                setTransferOpen(true);
+              }}
+              sx={{ borderRadius: 999, px: 1.25 }}
             >
-              {updateConfig.isPending ? "保存中..." : "保存配置"}
+              导出
             </Button>
           </Box>
         </Box>
 
-        {/* 2-Column Mode Toggle */}
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-            p: 0.45,
-            borderRadius: "14px",
-            bgcolor: tokens.surfaceSubtle,
-            gap: 0.45,
-          }}
-        >
-          {(
-            [
-              { id: "simple", label: "常用精简设置" },
-              { id: "expert", label: "全部专家参数" },
-            ] as const
-          ).map((m) => {
-            const active = settingsMode === m.id;
-            return (
-              <Button
-                key={m.id}
-                size="small"
-                onClick={() => setSettingsMode(m.id)}
-                sx={{
-                  py: 0.65,
-                  borderRadius: "10px",
-                  fontWeight: active ? 700 : 500,
-                  bgcolor: active ? tokens.surface : "transparent",
-                  color: active ? tokens.accent : "text.secondary",
-                  boxShadow: active ? "0 1px 4px rgba(15,23,42,0.08)" : "none",
-                  "&:hover": { bgcolor: active ? tokens.surface : tokens.hover },
-                }}
-              >
-                {m.label}
-              </Button>
-            );
-          })}
-        </Box>
-
-        {/* Config Profile Switcher Row */}
-        <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.85 }}>
-          <FormControl size="small" sx={{ flex: "1 1 160px" }}>
+        {/* Compact Profile Selector */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, flexWrap: "wrap" }}>
+          <FormControl size="small" sx={{ flex: "1 1 150px" }}>
             <Select
               value={currentProfile}
               onChange={(e) => handleSwitchProfile(e.target.value)}
               disabled={switchConfigMut.isPending}
               className="mono"
-              sx={{ fontSize: "0.8rem" }}
+              sx={{ fontSize: "0.78rem" }}
             >
               {allProfiles.map((name) => (
-                <MenuItem key={name} value={name} className="mono" sx={{ fontSize: "0.8rem" }}>
+                <MenuItem key={name} value={name} className="mono" sx={{ fontSize: "0.78rem" }}>
                   方案：{name}.json
                 </MenuItem>
               ))}
@@ -617,254 +538,127 @@ function SettingsComponent() {
             onClick={() => setNewProfileOpen(true)}
             sx={{ borderRadius: 999 }}
           >
-            新建方案
-          </Button>
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<UploadIcon sx={{ fontSize: 13 }} />}
-            onClick={() => {
-              setTransferTab("import");
-              setTransferOpen(true);
-            }}
-            sx={{ borderRadius: 999 }}
-          >
-            导入
-          </Button>
-          <Button
-            variant="outlined"
-            size="small"
-            startIcon={<DownloadIcon sx={{ fontSize: 13 }} />}
-            onClick={() => {
-              setTransferTab("export");
-              setTransferOpen(true);
-            }}
-            sx={{ borderRadius: 999 }}
-          >
-            导出
+            新建
           </Button>
           {deletableProfiles.length > 0 && (
             <Tooltip title={`删除非激活方案: ${deletableProfiles[0]}.json`}>
-              <Button
-                variant="outlined"
+              <IconButton
                 size="small"
                 color="error"
-                startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
                 onClick={() => handleDeleteProfile(deletableProfiles[0])}
                 disabled={deleteConfigMut.isPending}
-                sx={{ borderRadius: 999 }}
               >
-                删除 {deletableProfiles[0]}
-              </Button>
+                <TrashIcon sx={{ fontSize: 15 }} />
+              </IconButton>
             </Tooltip>
           )}
         </Box>
       </Paper>
 
-      {/* 2. Settings Content */}
-      {settingsMode === "simple" ? (
-        draftData && (
-          <SimpleSettingsView
-            draftData={draftData}
-            onPatch={(patch) => handleFormChange(patch)}
-            schedulerSlot={<SchedulerCard />}
-          />
-        )
-      ) : (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-          {/* Wrapping Category Selector Card (Zero PC Sidebar, Zero Horizontal Scrollbar) */}
-          <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
-            <TextField
-              size="small"
-              fullWidth
-              placeholder="搜索 140+ 底层配置项..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <SearchIcon sx={{ fontSize: 14, color: "text.disabled" }} />
-                    </InputAdornment>
-                  ),
-                },
-              }}
-            />
+      {/* Group 1: Core Directories, VPN & Media Server */}
+      <Paper sx={{ borderRadius: "20px", overflow: "hidden" }}>
+        <SettingRow
+          icon={<FolderIcon sx={{ fontSize: 17 }} />}
+          iconBg={tokens.active}
+          iconColor={tokens.accent}
+          title="A / B / C 三目录与分离刮削"
+          subtitle="待刮削目录 A · 纯视频目录 B · 元数据仓库 C 与 .strm"
+          rightText={splitEnabled ? `三目录分离 · A(${mediaPathsCount})` : `传统双目录 · A(${mediaPathsCount})`}
+          rightAccent={splitEnabled ? tokens.ok : undefined}
+          onClick={() => setSubPage("dirs")}
+        />
+        <SettingRow
+          icon={<ShieldIcon sx={{ fontSize: 17 }} />}
+          iconBg={vpnRunning ? "rgba(5, 150, 105, 0.12)" : tokens.surfaceSubtle}
+          iconColor={vpnRunning ? tokens.ok : "text.secondary"}
+          title="内置私有代理与智能分流"
+          subtitle="机场一键订阅导入 · 仅本应用转发 · 日/港双通道"
+          rightText={vpnRunning ? vpnQ.data?.selected_node || "已连接" : "未开启"}
+          rightAccent={vpnRunning ? tokens.ok : undefined}
+          onClick={() => navigate({ to: "/network" })}
+        />
+        <SettingRow
+          icon={<ServerIcon sx={{ fontSize: 17 }} />}
+          iconBg="rgba(124, 58, 237, 0.12)"
+          iconColor="#7c3aed"
+          title="Emby / Jellyfin 与站点凭据"
+          subtitle="媒体服务器联动、演员头像库与 Cookie 测通"
+          rightText={embyUrl ? "已配置" : "未配置"}
+          rightAccent={embyUrl ? tokens.ok : undefined}
+          onClick={() => setSubPage("emby")}
+          isLast
+        />
+      </Paper>
 
-            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.7 }}>
-              {categories.map((cat) => {
-                const selected = !searchQuery.trim() && activeCategory === cat.id;
-                return (
-                  <Chip
-                    key={cat.id}
-                    size="small"
-                    label={cat.label}
-                    onClick={() => {
-                      setActiveCategory(cat.id);
-                      setSearchQuery("");
-                    }}
-                    sx={{
-                      height: 29,
-                      fontSize: "0.75rem",
-                      fontWeight: selected ? 700 : 500,
-                      bgcolor: selected ? tokens.accent : tokens.surfaceSubtle,
-                      color: selected ? "#ffffff" : "text.secondary",
-                      "&:hover": { bgcolor: selected ? tokens.accent : tokens.hover },
-                    }}
-                  />
-                );
-              })}
-            </Box>
-          </Paper>
+      {/* Group 2: Rules, Automation & Expert */}
+      <Paper sx={{ borderRadius: "20px", overflow: "hidden" }}>
+        <SettingRow
+          icon={<SparklesIcon sx={{ fontSize: 17 }} />}
+          iconBg="rgba(217, 119, 6, 0.13)"
+          iconColor={tokens.warn}
+          title="命名模板、翻译与刮削风格"
+          subtitle="Emby/Kodi 一键预设、角标水印与 LLM/DeepL 翻译"
+          rightText={translatorSummary}
+          onClick={() => setSubPage("rules")}
+        />
+        <SettingRow
+          icon={<ZapIcon sx={{ fontSize: 17 }} />}
+          iconBg={tokens.surfaceSubtle}
+          iconColor="text.secondary"
+          title="定时巡检与运行参数"
+          subtitle="后台巡检计划、并发线程、过滤阈值与超时重试"
+          rightText={`${Number(draftData.thread_number ?? 10)} 线程`}
+          onClick={() => setSubPage("automation")}
+        />
+        <SettingRow
+          icon={<SlidersIcon sx={{ fontSize: 17 }} />}
+          iconBg={tokens.surfaceSubtle}
+          iconColor="text.secondary"
+          title="全部 140+ 专家参数"
+          subtitle="按需懒加载底层完整配置项，支持关键词检索"
+          rightText="专家模式"
+          onClick={() => setSubPage("expert")}
+          isLast
+        />
+      </Paper>
 
-          {/* Active Category RJSF Form Card */}
-          <Paper sx={{ overflow: "hidden", borderRadius: "20px" }}>
-            <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${tokens.border}` }}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                {searchQuery.trim() ? `搜索结果 (${matchedCount})` : currentCatMeta?.label}
-              </Typography>
-              {!searchQuery.trim() && currentCatMeta?.desc && (
-                <Typography variant="caption" sx={{ color: "text.secondary" }}>
-                  {currentCatMeta.desc}
-                </Typography>
-              )}
-            </Box>
-
-            <Box
-              sx={{
-                p: 2,
-                "& .MuiGrid-root": { gap: 1.75 },
-                "& .MuiFormControl-root": { mb: 0.5 },
-                "& h5": { fontSize: "0.875rem", fontWeight: 700, mb: 1 },
-              }}
-            >
-              {!searchQuery.trim() && activeCategory === "paths" && draftData && (
-                <DirectoryWorkflowCard
-                  mediaPaths={(() => {
-                    const arr = Array.isArray(draftData.media_paths)
-                      ? (draftData.media_paths as string[]).filter(Boolean)
-                      : [];
-                    if (arr.length > 0) return arr;
-                    const legacy = typeof draftData.media_path === "string" ? draftData.media_path.trim() : "";
-                    return legacy ? [legacy] : [];
-                  })()}
-                  successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
-                  drainSourceDir={draftData.drain_source_dir !== false}
-                  onChange={(patch) => handleFormChange(patch)}
-                />
-              )}
-
-              {matchedCount === 0 || !slicedSchema ? (
-                !searchQuery.trim() && activeCategory === "paths" ? null : (
-                  <Box sx={{ py: 6, textAlign: "center" }}>
-                    <Typography variant="body2" color="text.disabled">
-                      未找到匹配的设置项，请尝试其他关键词。
-                    </Typography>
-                  </Box>
-                )
-              ) : (
-                <Form
-                  key={`${activeCategory}-${searchQuery}`}
-                  schema={slicedSchema}
-                  uiSchema={slicedUiSchema}
-                  validator={validator}
-                  formData={slicedFormData}
-                  formContext={{ formData: draftData }}
-                  fields={fields}
-                  onChange={(e) => handleFormChange((e.formData || {}) as Record<string, unknown>)}
-                  onSubmit={handleSave}
-                />
-              )}
-            </Box>
-          </Paper>
-        </Box>
-      )}
-
-      {/* 3. Quick Secondary Entries Bento Card (Tools & About) */}
-      <Paper sx={{ p: 1.25, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 0.5 }}>
-        <Box
-          onClick={() => navigate({ to: "/tool" })}
-          sx={{
-            px: 1.5,
-            py: 1.25,
-            borderRadius: "14px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 1.25,
-            "&:hover": { bgcolor: tokens.hover },
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
-            <Box
-              sx={{
-                width: 34,
-                height: 34,
-                borderRadius: "10px",
-                bgcolor: tokens.active,
-                color: tokens.accent,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              <WrenchIcon sx={{ fontSize: 17 }} />
-            </Box>
-            <Box sx={{ minWidth: 0 }}>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                工具箱
-              </Typography>
-              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
-                单文件补刮、网盘软链接、缺失番号查询、Emby 演员工具
-              </Typography>
-            </Box>
-          </Box>
-          <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
-        </Box>
-
-        <Box
+      {/* Group 3: Files, Theme & About */}
+      <Paper sx={{ borderRadius: "20px", overflow: "hidden" }}>
+        <SettingRow
+          icon={<GlobeIcon sx={{ fontSize: 17 }} />}
+          iconBg={tokens.surfaceSubtle}
+          iconColor="text.secondary"
+          title="原始文件与 WebDAV 管理"
+          subtitle="浏览飞牛授权目录、管理外部 WebDAV 存储源"
+          onClick={() => navigate({ to: "/files" })}
+        />
+        <SettingRow
+          icon={
+            mode === "light" ? (
+              <SunIcon sx={{ fontSize: 17 }} />
+            ) : mode === "dark" ? (
+              <MoonIcon sx={{ fontSize: 17 }} />
+            ) : (
+              <MonitorIcon sx={{ fontSize: 17 }} />
+            )
+          }
+          iconBg={tokens.surfaceSubtle}
+          iconColor={tokens.accent}
+          title="外观主题"
+          subtitle="点击切换浅色 / 深色 / 跟随系统"
+          rightText={themeLabel}
+          onClick={cycleThemeMode}
+        />
+        <SettingRow
+          icon={<InfoCircleIcon sx={{ fontSize: 17 }} />}
+          iconBg={tokens.surfaceSubtle}
+          iconColor="text.secondary"
+          title="关于 MDCx"
+          subtitle="飞牛原生浅色 Bento · 版本说明与开源许可"
+          rightText="v2.11.0"
           onClick={() => navigate({ to: "/about" })}
-          sx={{
-            px: 1.5,
-            py: 1.25,
-            borderRadius: "14px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 1.25,
-            "&:hover": { bgcolor: tokens.hover },
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
-            <Box
-              sx={{
-                width: 34,
-                height: 34,
-                borderRadius: "10px",
-                bgcolor: tokens.surfaceSubtle,
-                color: "text.secondary",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              <InfoCircleIcon sx={{ fontSize: 17 }} />
-            </Box>
-            <Box sx={{ minWidth: 0 }}>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                关于 MDCx
-              </Typography>
-              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
-                飞牛原生浅色 Bento · 版本 2.10.1 与开源许可
-              </Typography>
-            </Box>
-          </Box>
-          <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
-        </Box>
+          isLast
+        />
       </Paper>
 
       {/* New Profile Dialog */}
@@ -916,21 +710,29 @@ function SettingsComponent() {
         </DialogActions>
       </Dialog>
 
-      {/* Import / Export Config Transfer Dialog */}
-      <ConfigTransferDialog
-        open={transferOpen}
-        initialTab={transferTab}
-        currentProfile={currentProfile}
-        onClose={() => setTransferOpen(false)}
-        onImported={async () => {
-          setIsDirty(false);
-          await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
-          await queryClient.invalidateQueries({ queryKey: ["configList"] });
-          await queryClient.invalidateQueries({ queryKey: ["storageRoots"] });
-          await queryClient.invalidateQueries({ queryKey: ["schedulerStatus"] });
-          await queryClient.invalidateQueries({ queryKey: ["vpnStatus"] });
-        }}
-      />
+      {/* Lazy Import / Export Config Transfer Dialog */}
+      {transferOpen && (
+        <Suspense fallback={null}>
+          <ConfigTransferDialog
+            open={transferOpen}
+            initialTab={transferTab}
+            currentProfile={currentProfile}
+            onClose={() => setTransferOpen(false)}
+            onImported={async () => {
+              setIsDirty(false);
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() }),
+                queryClient.invalidateQueries({ queryKey: ["configList"] }),
+                queryClient.invalidateQueries({ queryKey: ["storageRoots"] }),
+                queryClient.invalidateQueries({ queryKey: ["schedulerStatus"] }),
+                queryClient.invalidateQueries({ queryKey: ["vpnStatus"] }),
+                queryClient.invalidateQueries({ queryKey: ["vaultConfig"] }),
+                queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] }),
+              ]);
+            }}
+          />
+        </Suspense>
+      )}
     </Box>
   );
 }

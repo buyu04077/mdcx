@@ -413,3 +413,79 @@ def test_split_scrape_moves_flat_video_to_b_and_metadata_strm_to_c(tmp_path: Pat
     finally:
         manager.config = orig_cfg
 
+
+def test_unified_library_preview_merges_vault_and_legacy_with_pagination(vault_env):
+    client, _tmp_path, vault_dir, raw_videos, legacy_dir = vault_env
+
+    # 1) Directory C Vault: SSIS-001 (linked) + SSIS-002 (metadata_only)
+    raw_vid = raw_videos / "SSIS-001.mp4"
+    raw_vid.write_bytes(b"v" * 2048)
+
+    v1 = vault_dir / "三上悠亚" / "SSIS-001"
+    v1.mkdir(parents=True)
+    (v1 / "SSIS-001.nfo").write_text(
+        "<movie><num>SSIS-001</num><title>仓库已绑标题</title><actor><name>三上悠亚</name></actor><premiered>2024-06-01</premiered><set><name>S1系列</name></set></movie>",
+        encoding="utf-8",
+    )
+    (v1 / "SSIS-001.strm").write_text("/emby_videos/SSIS-001.mp4\n", encoding="utf-8")
+    (v1 / "poster.jpg").write_bytes(_FAKE_JPEG)
+
+    v2 = vault_dir / "桥本有菜" / "SSIS-002"
+    v2.mkdir(parents=True)
+    (v2 / "SSIS-002.nfo").write_text(
+        "<movie><num>SSIS-002</num><title>纯资料建档标题</title><actor><name>桥本有菜</name></actor><premiered>2024-07-01</premiered></movie>",
+        encoding="utf-8",
+    )
+
+    # 2) Directory B Legacy: duplicate SSIS-001 (should be deduplicated in favor of Vault) + IPX-888 (legacy-only)
+    l_dup = legacy_dir / "三上悠亚" / "SSIS-001"
+    l_dup.mkdir(parents=True)
+    (l_dup / "SSIS-001.nfo").write_text(
+        "<movie><num>SSIS-001</num><title>旧库重复条目</title></movie>",
+        encoding="utf-8",
+    )
+    l_only = legacy_dir / "桃乃木香奈" / "IPX-888"
+    l_only.mkdir(parents=True)
+    (l_only / "IPX-888.nfo").write_text(
+        "<movie><num>IPX-888</num><title>传统整理库独有</title><actor><name>桃乃木香奈</name></actor><premiered>2024-05-01</premiered></movie>",
+        encoding="utf-8",
+    )
+    (l_only / "poster.jpg").write_bytes(_FAKE_JPEG)
+
+    vault_mod.invalidate_library_preview_cache()
+
+    # Full unified listing with pagination limit=2
+    r1 = client.get("/api/v1/studio/vault/library-preview", params={"limit": 2, "offset": 0})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["total"] == 3
+    assert d1["filtered_total"] == 3
+    assert d1["vault_count"] == 2
+    assert d1["legacy_count"] == 1
+    assert d1["linked_count"] == 1
+    assert d1["metadata_only_count"] == 1
+    assert d1["has_more"] is True
+    assert len(d1["items"]) == 2
+    # SSIS-001 must come from Vault, not Legacy
+    all_r = client.get("/api/v1/studio/vault/library-preview", params={"limit": 20})
+    by_num = {it["number"]: it for it in all_r.json()["items"]}
+    assert by_num["SSIS-001"]["source"] == "vault"
+    assert by_num["SSIS-001"]["title"] == "仓库已绑标题"
+    assert by_num["IPX-888"]["source"] == "legacy"
+    assert by_num["IPX-888"]["library_status"] == "legacy"
+
+    # Server-side status & search filtering
+    r_legacy = client.get("/api/v1/studio/vault/library-preview", params={"status": "legacy"})
+    assert [it["number"] for it in r_legacy.json()["items"]] == ["IPX-888"]
+
+    r_q = client.get("/api/v1/studio/vault/library-preview", params={"q": "桥本"})
+    assert [it["number"] for it in r_q.json()["items"]] == ["SSIS-002"]
+
+    # Refresh bypasses TTL cache and picks up newly created legacy entry
+    l_new = legacy_dir / "新演员" / "ABP-999"
+    l_new.mkdir(parents=True)
+    (l_new / "ABP-999.nfo").write_text("<movie><num>ABP-999</num><title>新入库</title></movie>", encoding="utf-8")
+    r_refreshed = client.get("/api/v1/studio/vault/library-preview", params={"refresh": "true"})
+    assert r_refreshed.json()["total"] == 4
+
+

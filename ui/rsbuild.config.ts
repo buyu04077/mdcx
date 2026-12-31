@@ -18,6 +18,16 @@ export default defineConfig({
       plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true })],
     },
   },
+  performance: {
+    chunkSplit: {
+      strategy: "split-by-experience",
+      forceSplitting: {
+        "lib-mui": /[\\/]node_modules[\\/]@mui[\\/]/,
+        "lib-rjsf": /[\\/]node_modules[\\/]@rjsf[\\/]/,
+        "lib-ajv": /[\\/]node_modules[\\/]ajv/,
+      },
+    },
+  },
   source: {
     define: {
       "import.meta.env.PUBLIC_DEV_API_URL": JSON.stringify(

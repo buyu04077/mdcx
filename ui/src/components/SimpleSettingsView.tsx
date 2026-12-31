@@ -24,6 +24,7 @@ import {
   apiTestEmbyConnection,
   type CookieCheckItem,
   type EmbyTestResponse,
+  type VaultConfigData,
 } from "@/api/studioApi";
 import { apiGetVpnStatus } from "@/api/vpnApi";
 import { DirectoryWorkflowCard } from "@/components/DirectoryWorkflowCard";
@@ -33,10 +34,13 @@ import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
 
+export type SettingsSection = "all" | "dirs" | "emby" | "rules" | "automation";
+
 interface SimpleSettingsViewProps {
   draftData: Record<string, unknown>;
   onPatch: (patch: Record<string, unknown>) => void;
   schedulerSlot?: React.ReactNode;
+  section?: SettingsSection;
 }
 
 interface PresetDef {
@@ -106,13 +110,23 @@ const STYLE_PRESETS: readonly PresetDef[] = [
   },
 ];
 
-export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: SimpleSettingsViewProps) {
+export function SimpleSettingsView({ draftData, onPatch, schedulerSlot, section = "all" }: SimpleSettingsViewProps) {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const { showSuccess, showError } = useToast();
 
-  const vpnQ = useQuery({ queryKey: ["vpnStatus"], queryFn: apiGetVpnStatus, retry: false });
+  const showDirs = section === "all" || section === "dirs";
+  const showRules = section === "all" || section === "rules";
+  const showEmbyAndCreds = section === "all" || section === "emby";
+  const showAutomation = section === "all" || section === "automation";
+
+  const vpnQ = useQuery({
+    queryKey: ["vpnStatus"],
+    queryFn: apiGetVpnStatus,
+    retry: false,
+    enabled: showEmbyAndCreds,
+  });
   const [cookieChecks, setCookieChecks] = useState<CookieCheckItem[] | null>(null);
   const checkCookiesMut = useMutation({ mutationFn: apiCheckCookies });
   const [embyTestResult, setEmbyTestResult] = useState<EmbyTestResponse | null>(null);
@@ -252,19 +266,68 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
-      {/* 1. Directory Workflow Card */}
-      <DirectoryWorkflowCard
-        mediaPaths={mediaPaths}
-        successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
-        drainSourceDir={draftData.drain_source_dir !== false}
-        onChange={(patch) => onPatch(patch)}
-      />
+      {/* 1. Unified A/B/C Directory Workflow Card */}
+      {showDirs && (
+        <DirectoryWorkflowCard
+          mediaPaths={mediaPaths}
+          successOutputFolder={String(draftData.success_output_folder ?? "JAV_output")}
+          drainSourceDir={draftData.drain_source_dir !== false}
+          vault={(draftData.vault as Partial<VaultConfigData> | undefined) ?? undefined}
+          onChange={(patch) => onPatch(patch)}
+        />
+      )}
 
-      {/* Optional Scheduler Slot (P1-A) */}
-      {schedulerSlot}
+      {/* Optional Scheduler Slot */}
+      {showAutomation && schedulerSlot}
+
+      {/* Automation Runtime Thresholds (shown inside automation sub-page) */}
+      {section === "automation" && (
+        <Paper sx={cardSx}>
+          <Box>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              并发、过滤与超时参数
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              调整刮削并发线程、广告小视频过滤阈值与网络超时重试
+            </Typography>
+          </Box>
+          <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)" }, gap: 1.5 }}>
+            <TextField
+              size="small"
+              type="number"
+              label="并发线程数"
+              value={Number(draftData.thread_number ?? 10)}
+              onChange={(e) => onPatch({ thread_number: Math.max(1, Math.min(50, Number(e.target.value) || 1)) })}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="最小过滤大小 (MB)"
+              helperText="小于此大小的视频视为广告/样片跳过"
+              value={Number(draftData.file_size ?? 100)}
+              onChange={(e) => onPatch({ file_size: Math.max(0, Number(e.target.value) || 0) })}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="网络请求超时 (秒)"
+              value={Number(draftData.timeout ?? 10)}
+              onChange={(e) => onPatch({ timeout: Math.max(2, Number(e.target.value) || 10) })}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="失败重试次数"
+              value={Number(draftData.retry ?? 3)}
+              onChange={(e) => onPatch({ retry: Math.max(1, Number(e.target.value) || 3) })}
+            />
+          </Box>
+        </Paper>
+      )}
 
       {/* 2. Presets + Scrape Mode Card */}
-      <Paper sx={cardSx}>
+      {showRules && (
+        <Paper sx={cardSx}>
         <Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             <SparklesIcon sx={{ fontSize: 16, color: tokens.accent }} />
@@ -420,8 +483,10 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           />
         </Box>
       </Paper>
+      )}
 
       {/* 3. Network Proxy & Site Cookies Card */}
+      {showEmbyAndCreds && (
       <Paper sx={cardSx}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
           <Box>
@@ -571,8 +636,10 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           </Box>
         )}
       </Paper>
+      )}
 
       {/* 4. Translation Card */}
+      {showRules && (
       <Paper sx={cardSx}>
         <Box>
           <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
@@ -649,8 +716,10 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           />
         )}
       </Paper>
+      )}
 
       {/* 5. Emby / Jellyfin Media Server Card */}
+      {showEmbyAndCreds && (
       <Paper sx={cardSx}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 1 }}>
           <Box>
@@ -827,6 +896,7 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot }: Simple
           </Box>
         </Box>
       </Paper>
+      )}
     </Box>
   );
 }

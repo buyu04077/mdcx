@@ -4,10 +4,11 @@ import asyncio
 import os
 import re
 import shutil
+import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from mdcx.config.manager import manager
@@ -238,6 +239,40 @@ class FlattenVideosResponse(BaseModel):
     samples: list[FlattenVideoPreviewItem]
     errors: list[str]
     message: str
+
+
+class LibraryPreviewItem(VaultItemInfo):
+    source: Literal["vault", "legacy"] = "vault"
+    library_status: Literal["linked", "metadata_only", "placeholder", "broken", "legacy"] = "linked"
+
+
+class LibraryPreviewResponse(BaseModel):
+    total: int
+    filtered_total: int
+    offset: int
+    limit: int
+    has_more: bool
+    vault_count: int
+    legacy_count: int
+    linked_count: int
+    metadata_only_count: int
+    broken_count: int
+    effective_vault_dir: str
+    items: list[LibraryPreviewItem]
+
+
+_LIBRARY_CACHE_TTL_SEC = 15.0
+_library_cache_state: dict[str, object] = {
+    "key": None,
+    "ts": 0.0,
+    "items": [],
+}
+
+
+def invalidate_library_preview_cache() -> None:
+    _library_cache_state["key"] = None
+    _library_cache_state["ts"] = 0.0
+    _library_cache_state["items"] = []
 
 
 # ==================== Pure Helpers ====================
@@ -621,6 +656,7 @@ async def update_vault_config(body: VaultConfig) -> VaultConfigResponse:
 
     manager.config.vault = body
     manager.save()
+    invalidate_library_preview_cache()
     vdir = resolve_vault_dir()
     vdir.mkdir(parents=True, exist_ok=True)
     server_signal.show_log_text(f"📦 已更新独立元数据仓库配置：{vdir.as_posix()}")
@@ -705,6 +741,7 @@ async def archive_numbers_to_vault(body: ArchiveNumbersRequest) -> ArchiveNumber
         emby_refreshed, _ = await refresh_emby_library()
 
     msg = f"无视频建档完成：新建 {created} 部，跳过已存在 {skipped} 部，失败 {failed} 部"
+    invalidate_library_preview_cache()
     server_signal.show_log_text(f"📚 {msg}")
     return ArchiveNumbersResponse(
         total=len(results),
@@ -851,6 +888,7 @@ async def bind_videos_to_vault(body: BindVideosRequest) -> BindVideosResponse:
         )
     else:
         msg = f"绑定完成：写入/更新 {written_strms} 份 .strm，同步 {copied_subs} 份字幕，新分离建档 {archived_new} 部"
+        invalidate_library_preview_cache()
         server_signal.show_log_text(f"🔗 {msg}")
 
     return BindVideosResponse(
@@ -914,6 +952,7 @@ async def rewrite_vault_strm_prefix(body: RewritePrefixRequest) -> RewritePrefix
         else f"已批量改写 {updated} 份 .strm 路径前缀"
     )
     if not body.dry_run and updated > 0:
+        invalidate_library_preview_cache()
         server_signal.show_log_text(f"🔁 {msg} ({old_p} -> {new_p})")
     return RewritePrefixResponse(
         dry_run=body.dry_run,
@@ -1049,6 +1088,7 @@ async def migrate_legacy_to_vault(body: MigrateLegacyRequest) -> MigrateLegacyRe
         msg = f"预演扫描到 {total_candidates} 部可分家影片（将新迁入 {migrated} 部，跳过已存在 {skipped} 部，素材仅约 {est_mb} MB，原视频零移动）"
     else:
         msg = f"安全分家完成：已复制 {migrated} 部素材进仓并生成 .strm（跳过 {skipped} 部，原目录视频与文件完整保留）"
+        invalidate_library_preview_cache()
         server_signal.show_log_text(f"📦 {msg}")
 
     return MigrateLegacyResponse(
@@ -1088,6 +1128,7 @@ async def delete_vault_items(body: DeleteVaultItemsRequest):
         except Exception as exc:
             errors.append(f"{raw}: {exc}")
 
+    invalidate_library_preview_cache()
     return {"deleted": deleted, "errors": errors, "message": f"已从元数据仓库安全移除 {deleted} 份档案（原视频未受影响）"}
 
 
@@ -1342,6 +1383,7 @@ async def flatten_vault_videos(body: FlattenVideosRequest) -> FlattenVideosRespo
             f"目录 B 平铺完成：移动/规范重命名 {moved_count} 个视频，"
             f"安全清理 {cleaned_sidecars} 个旧旁车与 {removed_dirs} 个空目录，重绑 {rebound_strms} 份 .strm"
         )
+        invalidate_library_preview_cache()
         server_signal.show_log_text(f"🧹 {msg}")
 
     return FlattenVideosResponse(
@@ -1358,4 +1400,192 @@ async def flatten_vault_videos(body: FlattenVideosRequest) -> FlattenVideosRespo
         samples=samples,
         errors=errors,
         message=msg,
+    )
+
+
+def _scan_unified_library_preview() -> list[LibraryPreviewItem]:
+    """合并扫描目录 C（独立元数据仓库）与目录 B（传统整理成功目录）中全部已刮削作品（按番号去重，仓库优先）。"""
+    vault_dir = resolve_vault_dir().resolve(strict=False)
+    vault_entries, _ = _scan_vault_entries()
+
+    combined: list[LibraryPreviewItem] = []
+    seen_canons: set[str] = set()
+    for v in vault_entries:
+        seen_canons.add(v.canonical_number)
+        combined.append(
+            LibraryPreviewItem(
+                **v.model_dump(),
+                source="vault",
+                library_status=v.status,
+            )
+        )
+
+    # 补充扫描传统整理成功目录（目录 B），方便老库未分家前也能在同一片库页统一预览
+    legacy_candidates: list[str] = []
+    if manager.config.success_output_folder:
+        legacy_candidates.append(str(manager.config.success_output_folder))
+    if manager.config.vault.video_output_dir:
+        legacy_candidates.append(str(manager.config.vault.video_output_dir))
+
+    sub_exts = _sub_exts_lower()
+    seen_roots: set[Path] = set()
+    for raw in legacy_candidates:
+        cleaned = raw.strip()
+        if not cleaned or is_webdav_uri(cleaned):
+            continue
+        p = Path(cleaned)
+        if not p.is_absolute():
+            p = Path(manager.data_folder) / p
+        if not p.is_dir():
+            continue
+        rp = p.resolve(strict=False)
+        if rp == vault_dir or rp in seen_roots:
+            continue
+        seen_roots.add(rp)
+
+        for dirpath, dirnames, filenames in os.walk(rp):
+            cur = Path(dirpath).resolve(strict=False)
+            if cur == vault_dir or vault_dir in cur.parents:
+                dirnames[:] = []
+                continue
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".")
+                and (cur / d).resolve(strict=False) != vault_dir
+                and d.lower() not in ("extrafanart", "extras", "theme-videos")
+            ]
+            nfo_files = sorted(f for f in filenames if f.lower().endswith(".nfo"))
+            if not nfo_files:
+                continue
+            nfo_path = cur / nfo_files[0]
+            try:
+                nfo = _parse_nfo_xml_bytes(nfo_path.read_bytes(), nfo_path.as_posix())
+            except Exception:
+                continue
+            raw_num = (nfo.number or nfo_path.stem).strip()
+            canon = _canonical_javdb_number(raw_num) or normalize_number_key(raw_num)
+            if canon and canon in seen_canons:
+                continue
+            if canon:
+                seen_canons.add(canon)
+
+            poster_path = ""
+            thumb_path = ""
+            has_fanart = False
+            has_sub = False
+            for f in filenames:
+                fl = f.lower()
+                ext = Path(f).suffix.lower()
+                if ext in sub_exts:
+                    has_sub = True
+                if ext in _IMAGE_EXTS:
+                    if "poster" in fl and not poster_path:
+                        poster_path = (cur / f).as_posix()
+                    elif "thumb" in fl and not thumb_path:
+                        thumb_path = (cur / f).as_posix()
+                    elif "fanart" in fl:
+                        has_fanart = True
+
+            combined.append(
+                LibraryPreviewItem(
+                    number=raw_num.upper() if raw_num else nfo_path.stem,
+                    canonical_number=canon,
+                    title=(nfo.title or raw_num or nfo_path.stem).strip(),
+                    originaltitle=nfo.originaltitle,
+                    actor=nfo.actor,
+                    release=nfo.release,
+                    year=nfo.year,
+                    studio=nfo.studio,
+                    series=nfo.series,
+                    tag=nfo.tag,
+                    outline=nfo.outline,
+                    folder_path=cur.as_posix(),
+                    nfo_path=nfo_path.as_posix(),
+                    strm_path="",
+                    strm_target="",
+                    poster_path=poster_path,
+                    thumb_path=thumb_path,
+                    has_poster=bool(poster_path),
+                    has_thumb=bool(thumb_path),
+                    has_fanart=has_fanart,
+                    has_sub=has_sub,
+                    status="linked",
+                    source="vault" if cur == vault_dir else "legacy",
+                    library_status="legacy",
+                )
+            )
+            if len(combined) >= _MAX_VAULT_SCAN:
+                break
+
+    combined.sort(key=lambda x: (x.release, x.number), reverse=True)
+    return combined
+
+
+@router.get(
+    "/library-preview",
+    summary="统一分页浏览全库已刮削作品（合并目录 C 元数据仓与目录 B 整理库，含 15s 内存缓存）",
+    operation_id="getUnifiedLibraryPreview",
+)
+async def get_unified_library_preview(
+    q: Annotated[str, Query(description="搜索番号、标题、演员、系列或片商")] = "",
+    status: Annotated[
+        Literal["all", "linked", "metadata_only", "legacy", "broken", "placeholder"],
+        Query(description="按状态筛选"),
+    ] = "all",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 40,
+    refresh: Annotated[bool, Query(description="True=强制重新扫描磁盘")] = False,
+) -> LibraryPreviewResponse:
+    vdir = resolve_vault_dir().resolve(strict=False)
+    cache_key = (
+        vdir.as_posix(),
+        str(manager.config.success_output_folder or ""),
+        str(manager.config.vault.video_output_dir or ""),
+    )
+    now = time.monotonic()
+    cached_items: list[LibraryPreviewItem]
+    if (
+        not refresh
+        and _library_cache_state["key"] == cache_key
+        and (now - float(_library_cache_state["ts"])) < _LIBRARY_CACHE_TTL_SEC
+    ):
+        cached_items = _library_cache_state["items"]  # type: ignore[assignment]
+    else:
+        cached_items = await asyncio.to_thread(_scan_unified_library_preview)
+        _library_cache_state["key"] = cache_key
+        _library_cache_state["ts"] = now
+        _library_cache_state["items"] = cached_items
+
+    kw = q.strip().lower()
+    filtered = [
+        it
+        for it in cached_items
+        if (status == "all" or it.library_status == status)
+        and (
+            not kw
+            or kw in it.number.lower()
+            or kw in it.title.lower()
+            or kw in it.originaltitle.lower()
+            or kw in it.actor.lower()
+            or kw in it.series.lower()
+            or kw in it.studio.lower()
+            or kw in it.tag.lower()
+        )
+    ]
+
+    page_items = filtered[offset : offset + limit]
+    return LibraryPreviewResponse(
+        total=len(cached_items),
+        filtered_total=len(filtered),
+        offset=offset,
+        limit=limit,
+        has_more=(offset + limit) < len(filtered),
+        vault_count=sum(1 for it in cached_items if it.source == "vault"),
+        legacy_count=sum(1 for it in cached_items if it.source == "legacy"),
+        linked_count=sum(1 for it in cached_items if it.library_status == "linked"),
+        metadata_only_count=sum(1 for it in cached_items if it.library_status == "metadata_only"),
+        broken_count=sum(1 for it in cached_items if it.library_status == "broken"),
+        effective_vault_dir=vdir.as_posix(),
+        items=page_items,
     )

@@ -21,7 +21,7 @@ import {
 import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   apiCheckCookies,
   apiCleanFiles,
@@ -47,9 +47,14 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { WebsiteSchema } from "@/client/schemas.gen";
 import type { Website } from "@/client/types.gen";
-import { ActorRadarDialog } from "@/components/ActorRadarDialog";
-import { EmbyCollectionsDialog } from "@/components/EmbyCollectionsDialog";
 import { FileBrowser } from "@/components/FileBrowser";
+
+const ActorRadarDialog = lazy(() =>
+  import("@/components/ActorRadarDialog").then((m) => ({ default: m.ActorRadarDialog })),
+);
+const EmbyCollectionsDialog = lazy(() =>
+  import("@/components/EmbyCollectionsDialog").then((m) => ({ default: m.EmbyCollectionsDialog })),
+);
 import {
   CloseIcon,
   FileIcon,
@@ -241,7 +246,7 @@ function ToolComponent() {
             <Button
               size="small"
               variant="outlined"
-              onClick={() => navigate({ to: "/" })}
+              onClick={() => (window.history.length > 1 ? window.history.back() : navigate({ to: "/organize" }))}
               sx={{ borderRadius: 999, minWidth: "auto", px: 1.25 }}
             >
               ‹ 返回
@@ -957,13 +962,16 @@ function ToolComponent() {
           />
         </DialogContent>
       </Dialog>
-      <ActorRadarDialog
-        open={actorRadarOpen}
-        onClose={() => setActorRadarOpen(false)}
-        initialActor={missingActors.split(/[,，]/)[0]?.trim() || ""}
-      />
-
-      <EmbyCollectionsDialog open={collectionsOpen} onClose={() => setCollectionsOpen(false)} />
+      <Suspense fallback={null}>
+        {actorRadarOpen && (
+          <ActorRadarDialog
+            open={actorRadarOpen}
+            onClose={() => setActorRadarOpen(false)}
+            initialActor={missingActors.split(/[,，]/)[0]?.trim() || ""}
+          />
+        )}
+        {collectionsOpen && <EmbyCollectionsDialog open={collectionsOpen} onClose={() => setCollectionsOpen(false)} />}
+      </Suspense>
     </Box>
   );
 }

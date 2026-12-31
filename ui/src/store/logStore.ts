@@ -10,6 +10,8 @@ export interface LogEntry {
 
 const LOG_CHANNELS = new Set(["log_text", "detail_log", "net_info"]);
 const NOISE_ONLY_RE = /^[\s=\-_*👇👆]+$/u;
+const MAX_LOGS = 600;
+const FLUSH_INTERVAL_MS = 120;
 
 function isValidLogMessage(msg: WebSocketMessage<LogEntry>): boolean {
   const name = msg.data?.name || "";
@@ -21,6 +23,10 @@ function isValidLogMessage(msg: WebSocketMessage<LogEntry>): boolean {
   }
   return body !== null && body !== undefined;
 }
+
+// 批量缓冲队列：将刮削期间高频逐条 WS 日志合并为每 120ms 一次状态更新，大幅降低手机端重渲染卡顿
+let pendingLogs: WebSocketMessage<LogEntry>[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface LogStore {
   logs: WebSocketMessage<LogEntry>[];
@@ -42,28 +48,42 @@ export const useLogStore = create<LogStore>()(
 
     addLog: (log) => {
       if (!isValidLogMessage(log)) return;
-      set((state) => {
-        const newLogs = [...state.logs, log];
-        if (newLogs.length > 1000) {
-          return { logs: newLogs.slice(-1000) };
-        }
-        return { logs: newLogs };
-      });
+      pendingLogs.push(log);
+      if (flushTimer !== null) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        if (pendingLogs.length === 0) return;
+        const batch = pendingLogs;
+        pendingLogs = [];
+        set((state) => {
+          const merged = state.logs.concat(batch);
+          return { logs: merged.length > MAX_LOGS ? merged.slice(-MAX_LOGS) : merged };
+        });
+      }, FLUSH_INTERVAL_MS);
     },
 
     hydrateLogs: (incoming) =>
       set((state) => {
         if (state.logs.length > 0 || incoming.length === 0) return state;
         const cleaned = incoming.filter(isValidLogMessage);
-        return { logs: cleaned.slice(-1000) };
+        return { logs: cleaned.slice(-MAX_LOGS) };
       }),
 
     setLiveStatus: (patch) =>
-      set((state) => ({
-        liveFilePath: patch.liveFilePath !== undefined ? patch.liveFilePath : state.liveFilePath,
-        liveResultText: patch.liveResultText !== undefined ? patch.liveResultText : state.liveResultText,
-      })),
+      set((state) => {
+        const nextFile = patch.liveFilePath !== undefined ? patch.liveFilePath : state.liveFilePath;
+        const nextResult = patch.liveResultText !== undefined ? patch.liveResultText : state.liveResultText;
+        if (nextFile === state.liveFilePath && nextResult === state.liveResultText) return state;
+        return { liveFilePath: nextFile, liveResultText: nextResult };
+      }),
 
-    clearLogs: () => set({ logs: [] }),
+    clearLogs: () => {
+      pendingLogs = [];
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      set({ logs: [] });
+    },
   })),
 );

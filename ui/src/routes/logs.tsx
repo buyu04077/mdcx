@@ -1,5 +1,5 @@
 import { Box, Button, Chip, IconButton, InputAdornment, Paper, TextField, Tooltip, Typography } from "@mui/material";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownIcon, CopyIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
 import { WebSocketStatus } from "@/components/WebSocketStatus";
@@ -115,6 +115,7 @@ function formatTimestamp(timestamp: string): string {
 
 function LogsComponent() {
   const { logs, liveFilePath, liveResultText, clearLogs } = useLogStore();
+  const navigate = useNavigate();
   const isRunning = useScrapeStore((s) => s.isRunning);
   const progress = useScrapeStore((s) => s.progress);
   const statusText = useScrapeStore((s) => s.statusText);
@@ -259,6 +260,14 @@ function LogsComponent() {
       >
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => (window.history.length > 1 ? window.history.back() : navigate({ to: "/" }))}
+              sx={{ borderRadius: 999, minWidth: "auto", px: 1.25 }}
+            >
+              ‹ 返回
+            </Button>
             <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
               实时日志
             </Typography>

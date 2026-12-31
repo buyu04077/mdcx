@@ -356,3 +356,19 @@ export const CheckIcon = (props: SvgIconProps) => (
     <polyline points="20 6 9 17 4 12" />
   </SvgIcon>
 );
+
+export const LayersIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <polygon points="12 2 2 7 12 12 22 7 12 2" />
+    <polyline points="2 12 12 17 22 12" />
+    <polyline points="2 17 12 22 22 17" />
+  </SvgIcon>
+);
+
+export const HistoryIcon = (props: SvgIconProps) => (
+  <SvgIcon {...mergeSx(props)}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <polyline points="3 3 3 8 8 8" />
+    <polyline points="12 7 12 12 15.5 14" />
+  </SvgIcon>
+);

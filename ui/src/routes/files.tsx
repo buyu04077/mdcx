@@ -24,7 +24,7 @@ import {
 } from "@mui/material";
 import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AxiosError } from "axios";
 import type React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -215,6 +215,7 @@ function FilesPage() {
   const muiTheme = useMuiTheme();
   const isMobile = useMediaQuery(muiTheme.breakpoints.down("sm"), { noSsr: true });
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { showSuccess, showError, showInfo } = useToast();
   const privacyNonce = useScrapeStore((s) => s.privacyNonce);
@@ -653,13 +654,23 @@ function FilesPage() {
       {/* 1. Storage Sources Bento Card (Zero PC Sidebar, Zero Scrollbars) */}
       <Paper sx={{ p: 2, borderRadius: "20px", display: "flex", flexDirection: "column", gap: 1.25 }}>
         <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-              存储与文件
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              本地目录与 NAS WebDAV 统一管理，支持直接设为刮削源与编辑 NFO
-            </Typography>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => (window.history.length > 1 ? window.history.back() : navigate({ to: "/library" }))}
+              sx={{ borderRadius: 999, minWidth: "auto", px: 1.25, flexShrink: 0 }}
+            >
+              ‹ 返回
+            </Button>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+                原始文件与 WebDAV
+              </Typography>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
+                本地目录与 NAS WebDAV 统一管理
+              </Typography>
+            </Box>
           </Box>
           <Button
             variant="contained"

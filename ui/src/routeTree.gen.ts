@@ -11,8 +11,10 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as ToolRouteImport } from './routes/tool'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as OrganizeRouteImport } from './routes/organize'
 import { Route as NetworkRouteImport } from './routes/network'
 import { Route as LogsRouteImport } from './routes/logs'
+import { Route as LibraryRouteImport } from './routes/library'
 import { Route as FilesRouteImport } from './routes/files'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AboutRouteImport } from './routes/about'
@@ -28,6 +30,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OrganizeRoute = OrganizeRouteImport.update({
+  id: '/organize',
+  path: '/organize',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const NetworkRoute = NetworkRouteImport.update({
   id: '/network',
   path: '/network',
@@ -36,6 +43,11 @@ const NetworkRoute = NetworkRouteImport.update({
 const LogsRoute = LogsRouteImport.update({
   id: '/logs',
   path: '/logs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LibraryRoute = LibraryRouteImport.update({
+  id: '/library',
+  path: '/library',
   getParentRoute: () => rootRouteImport,
 } as any)
 const FilesRoute = FilesRouteImport.update({
@@ -64,8 +76,10 @@ export interface FileRoutesByFullPath {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/files': typeof FilesRoute
+  '/library': typeof LibraryRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
+  '/organize': typeof OrganizeRoute
   '/settings': typeof SettingsRoute
   '/tool': typeof ToolRoute
 }
@@ -74,8 +88,10 @@ export interface FileRoutesByTo {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/files': typeof FilesRoute
+  '/library': typeof LibraryRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
+  '/organize': typeof OrganizeRoute
   '/settings': typeof SettingsRoute
   '/tool': typeof ToolRoute
 }
@@ -85,8 +101,10 @@ export interface FileRoutesById {
   '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/files': typeof FilesRoute
+  '/library': typeof LibraryRoute
   '/logs': typeof LogsRoute
   '/network': typeof NetworkRoute
+  '/organize': typeof OrganizeRoute
   '/settings': typeof SettingsRoute
   '/tool': typeof ToolRoute
 }
@@ -97,8 +115,10 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/files'
+    | '/library'
     | '/logs'
     | '/network'
+    | '/organize'
     | '/settings'
     | '/tool'
   fileRoutesByTo: FileRoutesByTo
@@ -107,8 +127,10 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/files'
+    | '/library'
     | '/logs'
     | '/network'
+    | '/organize'
     | '/settings'
     | '/tool'
   id:
@@ -117,8 +139,10 @@ export interface FileRouteTypes {
     | '/about'
     | '/auth'
     | '/files'
+    | '/library'
     | '/logs'
     | '/network'
+    | '/organize'
     | '/settings'
     | '/tool'
   fileRoutesById: FileRoutesById
@@ -128,8 +152,10 @@ export interface RootRouteChildren {
   AboutRoute: typeof AboutRoute
   AuthRoute: typeof AuthRoute
   FilesRoute: typeof FilesRoute
+  LibraryRoute: typeof LibraryRoute
   LogsRoute: typeof LogsRoute
   NetworkRoute: typeof NetworkRoute
+  OrganizeRoute: typeof OrganizeRoute
   SettingsRoute: typeof SettingsRoute
   ToolRoute: typeof ToolRoute
 }
@@ -150,6 +176,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/organize': {
+      id: '/organize'
+      path: '/organize'
+      fullPath: '/organize'
+      preLoaderRoute: typeof OrganizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/network': {
       id: '/network'
       path: '/network'
@@ -162,6 +195,13 @@ declare module '@tanstack/react-router' {
       path: '/logs'
       fullPath: '/logs'
       preLoaderRoute: typeof LogsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/library': {
+      id: '/library'
+      path: '/library'
+      fullPath: '/library'
+      preLoaderRoute: typeof LibraryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/files': {
@@ -200,8 +240,10 @@ const rootRouteChildren: RootRouteChildren = {
   AboutRoute: AboutRoute,
   AuthRoute: AuthRoute,
   FilesRoute: FilesRoute,
+  LibraryRoute: LibraryRoute,
   LogsRoute: LogsRoute,
   NetworkRoute: NetworkRoute,
+  OrganizeRoute: OrganizeRoute,
   SettingsRoute: SettingsRoute,
   ToolRoute: ToolRoute,
 }

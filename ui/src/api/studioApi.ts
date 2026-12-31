@@ -1343,3 +1343,46 @@ export async function apiFlattenVaultVideos(body: {
   });
   return data;
 }
+
+export interface LibraryPreviewItem extends VaultItemInfo {
+  source: "vault" | "legacy";
+  library_status: "linked" | "metadata_only" | "placeholder" | "broken" | "legacy";
+}
+
+export interface LibraryPreviewResponse {
+  total: number;
+  filtered_total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  vault_count: number;
+  legacy_count: number;
+  linked_count: number;
+  metadata_only_count: number;
+  broken_count: number;
+  effective_vault_dir: string;
+  items: LibraryPreviewItem[];
+}
+
+export async function apiGetUnifiedLibraryPreview(params?: {
+  q?: string;
+  status?: "all" | "linked" | "metadata_only" | "legacy" | "broken" | "placeholder";
+  offset?: number;
+  limit?: number;
+  refresh?: boolean;
+}): Promise<LibraryPreviewResponse> {
+  const { data } = await client.get<Ok<LibraryPreviewResponse>, unknown, true>({
+    url: "/api/v1/studio/vault/library-preview",
+    query: {
+      q: params?.q ?? "",
+      status: params?.status ?? "all",
+      offset: params?.offset ?? 0,
+      limit: params?.limit ?? 40,
+      refresh: params?.refresh ?? false,
+    },
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

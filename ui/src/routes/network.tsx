@@ -9,7 +9,7 @@ import {
   Typography,
 } from "@mui/material";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { apiGetVpnStatus } from "@/api/vpnApi";
 import { client } from "@/client/client.gen";
@@ -82,6 +82,7 @@ async function runNetworkCheck(body: { sites?: string[]; custom_url?: string }):
 function NetworkComponent() {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
+  const navigate = useNavigate();
   const { showInfo, showSuccess, showError } = useToast();
 
   const [activeTab, setActiveTab] = useState<PageTab>("vpn");
@@ -212,7 +213,24 @@ function NetworkComponent() {
   };
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.75 }}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
+      {/* Level-2 Page Back Header */}
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Button
+            size="small"
+            variant="outlined"
+            onClick={() => (window.history.length > 1 ? window.history.back() : navigate({ to: "/settings" }))}
+            sx={{ borderRadius: 999, minWidth: "auto", px: 1.35 }}
+          >
+            ‹ 返回
+          </Button>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+            内置私有代理与检测
+          </Typography>
+        </Box>
+      </Box>
+
       {/* Clean 2-Tab Segment Control */}
       <Paper sx={{ p: 0.5, borderRadius: "16px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 0.5 }}>
         <Button
