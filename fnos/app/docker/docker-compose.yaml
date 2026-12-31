@@ -20,5 +20,4 @@ services:
       - MDCX_SAFE_DIRS=/media
       - MDCX_CORS_ORIGINS=*
     volumes:
-      - "/var/apps/mdcx/shares/mdcx/data:/data"
-      - "${MDCX_MEDIA_DIR:-/vol1/1000/Video}:/media"
+      - "${MDCX_DATA_HOST_DIR:-/vol1/1000/Docker/MDCx}:/data"

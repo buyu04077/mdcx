@@ -13,6 +13,14 @@ umask "$UMASK"
 # 确保单目录持久化根目录与默认媒体挂载点存在
 mkdir -p "$MDCX_DATA_DIR" /media
 
+# 一次性无损迁移旧配置目录（如飞牛旧版 /var/apps/mdcx/shares/mdcx/data → 自定义 /vol1/1000/Docker/MDCx）
+if [ -n "${MDCX_LEGACY_DATA_DIR:-}" ] && [ -d "$MDCX_LEGACY_DATA_DIR" ] && [ ! -f "$MDCX_DATA_DIR/config.json" ] && [ ! -f "$MDCX_DATA_DIR/vpn_config.json" ]; then
+  if [ -n "$(ls -A "$MDCX_LEGACY_DATA_DIR" 2>/dev/null || true)" ]; then
+    echo "[MDCx] Migrating legacy data from $MDCX_LEGACY_DATA_DIR to $MDCX_DATA_DIR ..."
+    cp -rn "$MDCX_LEGACY_DATA_DIR"/. "$MDCX_DATA_DIR"/ 2>/dev/null || cp -r "$MDCX_LEGACY_DATA_DIR"/. "$MDCX_DATA_DIR"/ 2>/dev/null || true
+  fi
+fi
+
 # 若配置了自定义 MDCX_SAFE_DIRS，确保对应挂载点目录存在，避免首次启动报目录无效
 if [ -n "${MDCX_SAFE_DIRS:-}" ]; then
   OLD_IFS="$IFS"

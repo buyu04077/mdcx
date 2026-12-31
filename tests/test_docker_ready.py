@@ -197,6 +197,7 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     assert entrypoint.startswith("#!/bin/sh")
     assert 'exec gosu "$RUN_USER"' in entrypoint
     assert "EXTRA_GIDS" in entrypoint
+    assert "MDCX_LEGACY_DATA_DIR" in entrypoint
     assert 'chown -R "$PUID:$PGID" "$MDCX_DATA_DIR"' in entrypoint
 
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
@@ -240,11 +241,21 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     sync_script = (fnos_dir / "cmd" / "sync_mounts.sh").read_text(encoding="utf-8")
     assert "TRIM_DATA_ACCESSIBLE_PATHS" in sync_script
     assert "MDCX_SAFE_DIRS" in sync_script
+    assert "/vol1/1000/Video" not in sync_script
+    assert "/vol1/1000/Docker/MDCx" in sync_script
+    assert "MDCX_LEGACY_DATA_DIR" in sync_script
 
-    wizard = json.loads((fnos_dir / "wizard" / "install").read_text(encoding="utf-8"))
+    wizard_text = (fnos_dir / "wizard" / "install").read_text(encoding="utf-8")
+    assert "/vol1/1000/Video" not in wizard_text
+    assert "MDCX_DATA_HOST_DIR" in wizard_text
+    wizard = json.loads(wizard_text)
     assert len(wizard) >= 2
 
-    fpk_compose = yaml.safe_load((fnos_dir / "app" / "docker" / "docker-compose.yaml").read_text(encoding="utf-8"))
+    fpk_compose_text = (fnos_dir / "app" / "docker" / "docker-compose.yaml").read_text(encoding="utf-8")
+    assert "/vol1/1000/Video" not in fpk_compose_text
+    assert ":/media" not in fpk_compose_text
+    assert "/vol1/1000/Docker/MDCx" in fpk_compose_text
+    fpk_compose = yaml.safe_load(fpk_compose_text)
     assert "mdcx" in fpk_compose["services"]
     assert fpk_compose["services"]["mdcx"].get("pull_policy") == "always"
     assert len(fpk_compose["services"]["mdcx"]["ports"]) == 1  # 仅暴露 WebUI 端口，绝不暴露内置代理端口
