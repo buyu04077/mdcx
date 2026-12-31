@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Security
 
 from ...dependencies import api_key_header
+from .ai_brain import router as ai_brain_router
 from .collections import router as collections_router
 from .config import router as config_router
 from .files import router as files_router
@@ -27,3 +28,4 @@ api.include_router(collections_router)
 api.include_router(vault_router)
 api.include_router(history_router)
 api.include_router(vpn_router)
+api.include_router(ai_brain_router)
