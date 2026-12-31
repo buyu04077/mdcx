@@ -445,6 +445,12 @@ async def call_llm_json(
     prompt_text = (
         user_payload if isinstance(user_payload, str) else json.dumps(user_payload, ensure_ascii=False)
     )
+    captured_logs: list[str] = []
+
+    def _capture_log(msg: str) -> None:
+        captured_logs.append(msg)
+        server_signal.show_log_text(msg)
+
     try:
         raw = await manager.computed.llm_client.ask(
             model=manager.config.translate_config.llm_model,
@@ -452,12 +458,13 @@ async def call_llm_json(
             user_prompt=prompt_text,
             temperature=temperature,
             max_try=max_try,
-            log_fn=server_signal.show_log_text,
+            log_fn=_capture_log,
         )
     except Exception as exc:
         return None, f"LLM 调用异常：{exc}"
     if not raw:
-        return None, "LLM 返回空内容或请求超时，请检查模型地址、Key 或代理节点"
+        err_line = next((m for m in reversed(captured_logs) if "失败:" in m), "")
+        return None, (err_line.strip() if err_line else "LLM 返回空内容或请求超时，请检查模型地址、Key 或代理节点")
     parsed = extract_json_from_llm(raw)
     if parsed is None:
         return None, f"LLM 未返回合法 JSON（前 120 字：{raw[:120]}）"
@@ -481,35 +488,47 @@ async def test_llm_connectivity(
     from mdcx.vpn import get_effective_proxy
 
     proxy = get_effective_proxy(manager.config)
+    net_tag = f"代理 {proxy}" if proxy else "直连"
     t0 = time.perf_counter()
     cli = LLMClient(
         api_key=api_key or "ollama",
         base_url=base_url,
         proxy=proxy,
-        timeout=httpx.Timeout(15.0, read=25.0),
+        timeout=httpx.Timeout(15.0, read=max(30.0, float(tc.llm_read_timeout or 60))),
         rate=(5, 1),
     )
+    req_kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "请只回复 OK"},
+        ],
+        "temperature": tc.llm_temperature,
+    }
     try:
-        chat = await cli.client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": 'Reply strictly with JSON: {"ok": true}'},
-                {"role": "user", "content": "ping"},
-            ],
-            temperature=0.0,
-            max_tokens=32,
-        )
-        reply = (chat.choices[0].message.content or "").strip() if chat.choices else ""
+        try:
+            chat = await cli.client.chat.completions.create(**req_kwargs)
+        except Exception as first_exc:
+            # 兼容不支持自定义 temperature 的推理模型（如部分 reasoner / o1 端点），自动去掉 temperature 重试一次
+            if "temperature" in str(first_exc).lower():
+                req_kwargs.pop("temperature", None)
+                chat = await cli.client.chat.completions.create(**req_kwargs)
+            else:
+                raise
+
+        msg_obj = chat.choices[0].message if chat.choices else None
+        content = (getattr(msg_obj, "content", None) or "").strip() if msg_obj else ""
+        reasoning = (getattr(msg_obj, "reasoning_content", None) or "").strip() if msg_obj else ""
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        if reply:
-            return True, elapsed_ms, f"模型 {model} 连接成功（耗时 {elapsed_ms} ms）"
-        return False, elapsed_ms, f"连接异常：模型 {model} 返回空内容"
+        if content or reasoning:
+            return True, elapsed_ms, f"模型 {model} 连接成功（{net_tag} · 耗时 {elapsed_ms} ms）"
+        return False, elapsed_ms, f"连接异常（{model} @ {base_url} · {net_tag}）：服务端返回空内容"
     except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         detail = str(exc).strip()
-        if len(detail) > 220:
-            detail = detail[:220] + "..."
-        return False, elapsed_ms, f"连接失败：{detail}"
+        if len(detail) > 260:
+            detail = detail[:260] + "..."
+        return False, elapsed_ms, f"连接失败（{model} @ {base_url} · {net_tag}）：{detail}"
     finally:
         try:
             await cli.client.close()

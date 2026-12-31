@@ -476,5 +476,48 @@ def test_ai_status_instant_without_disk_scan_and_inline_llm_update(ai_env, monke
     assert ol["llm_key_set"] is False
 
 
+def test_llm_connectivity_does_not_pass_max_tokens_and_handles_reasoning_models(ai_env, monkeypatch: pytest.MonkeyPatch):
+    client, _tmp, _vault, _legacy = ai_env
+    captured_calls: list[dict] = []
+
+    class _DummyMsg:
+        content = ""
+        reasoning_content = "thinking ok"
+
+    class _DummyChoice:
+        message = _DummyMsg()
+
+    class _DummyChat:
+        choices = [_DummyChoice()]
+
+    class _DummyCompletions:
+        async def create(self, **kwargs):
+            captured_calls.append(kwargs)
+            if "temperature" in kwargs:
+                raise RuntimeError("temperature is not supported for this model")
+            return _DummyChat()
+
+    class _DummyOpenAI:
+        def __init__(self):
+            self.chat = type("C", (), {"completions": _DummyCompletions()})()
+
+        async def close(self):
+            return None
+
+    class _FakeLLMClient:
+        def __init__(self, **_kwargs):
+            self.client = _DummyOpenAI()
+
+    monkeypatch.setattr(ai_helpers, "LLMClient", _FakeLLMClient)
+    r = client.post("/api/v1/studio/ai/test-llm", json={})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["ok"] is True
+    assert len(captured_calls) == 2
+    assert "max_tokens" not in captured_calls[0]
+    assert "temperature" not in captured_calls[1]
+
+
+
 
 

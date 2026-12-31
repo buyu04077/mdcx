@@ -179,6 +179,7 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
   const [llmUrlDraft, setLlmUrlDraft] = useState("");
   const [llmModelDraft, setLlmModelDraft] = useState("");
   const [llmKeyDraft, setLlmKeyDraft] = useState("");
+  const [llmTestBanner, setLlmTestBanner] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Status & Snapshots queries
   const statusQ = useQuery({
@@ -272,6 +273,7 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
 
   // ── Handlers ──
   const handleTestLlm = async (useDraft = false) => {
+    setLlmTestBanner(null);
     try {
       const payload = useDraft
         ? {
@@ -281,13 +283,16 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
           }
         : undefined;
       const res = await testLlmMut.mutateAsync(payload);
+      setLlmTestBanner({ ok: res.ok, message: res.message });
       if (res.ok) {
         showSuccess(res.message);
       } else {
         showError(res.message);
       }
     } catch (e) {
-      showError(`测试模型失败: ${e}`);
+      const msg = `测试模型请求异常: ${e}`;
+      setLlmTestBanner({ ok: false, message: msg });
+      showError(msg);
     }
   };
 
@@ -659,6 +664,19 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
           </Box>
         </Box>
 
+        {/* Persistent LLM Test Result Banner */}
+        {llmTestBanner && (
+          <Alert
+            severity={llmTestBanner.ok ? "success" : "error"}
+            onClose={() => setLlmTestBanner(null)}
+            sx={{ borderRadius: "14px", py: 0.35, wordBreak: "break-word" }}
+          >
+            <Typography variant="caption" sx={{ fontWeight: 600 }}>
+              {llmTestBanner.message}
+            </Typography>
+          </Alert>
+        )}
+
         {/* Collapsible Inline LLM Quick-Config Panel */}
         <Collapse in={llmConfigOpen}>
           <Box
@@ -689,6 +707,7 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
             <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.55 }}>
               {(
                 [
+                  { label: "DeepSeek Flash", url: "https://api.deepseek.com/v1", model: "deepseek-flash" },
                   { label: "DeepSeek V3", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
                   { label: "DeepSeek R1", url: "https://api.deepseek.com/v1", model: "deepseek-reasoner" },
                   {
