@@ -28,8 +28,12 @@ class WebSocketManager {
 
   private ws: WebSocket | null = null;
   private url: string = "";
-  private reconnectTimeoutId: NodeJS.Timeout | null = null;
+  private reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private isConnecting: boolean = false;
+  private manualClosed: boolean = false;
+  private hasOpenedCurrent: boolean = false;
+  private useQueryFallback: boolean = false;
+  private reconnectAttempts: number = 0;
 
   private connectionState: boolean = false;
   private errorState: string | null = null;
@@ -37,6 +41,7 @@ class WebSocketManager {
   // biome-ignore lint/suspicious/noExplicitAny: 允许任何类型的 MessageHandler
   private handlers: Map<string, Set<MessageHandler<any>>> = new Map();
   private stateListeners: Set<() => void> = new Set();
+  private openListeners: Set<() => void> = new Set();
 
   private constructor() {}
 
@@ -50,19 +55,31 @@ class WebSocketManager {
   public connect(url: string, navigate: ReturnType<typeof useNavigate>) {
     if (this.ws || this.isConnecting) return;
     this.url = url;
+    this.manualClosed = false;
     this.isConnecting = true;
-    console.log("WebSocketManager: Attempting to connect...");
+    this.hasOpenedCurrent = false;
 
     const apiKey = localStorage.getItem("apiKey");
     if (!apiKey) {
-      console.warn("WebSocketManager: No API key found. Redirecting to auth.");
       this.isConnecting = false;
       navigate({ to: "/auth" });
       return;
     }
 
-    const b64Key = btoa(apiKey).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    this.ws = new WebSocket(this.url, ["v1.mdcx", `base64.ws.key.${b64Key}`]);
+    try {
+      if (this.useQueryFallback) {
+        const sep = this.url.includes("?") ? "&" : "?";
+        this.ws = new WebSocket(`${this.url}${sep}api_key=${encodeURIComponent(apiKey)}`);
+      } else {
+        const b64Key = btoa(apiKey).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        this.ws = new WebSocket(this.url, ["v1.mdcx", `base64.ws.key.${b64Key}`]);
+      }
+    } catch {
+      this.isConnecting = false;
+      this.useQueryFallback = !this.useQueryFallback;
+      this.scheduleReconnect(navigate);
+      return;
+    }
 
     this.ws.onopen = this.handleOpen.bind(this);
     this.ws.onmessage = this.handleMessage.bind(this);
@@ -71,33 +88,27 @@ class WebSocketManager {
   }
 
   public disconnect() {
+    this.manualClosed = true;
     if (this.reconnectTimeoutId) {
       clearTimeout(this.reconnectTimeoutId);
       this.reconnectTimeoutId = null;
     }
     if (this.ws) {
-      this.ws.onclose = null; // Prevent reconnect on manual close
+      this.ws.onclose = null;
       this.ws.close();
       this.ws = null;
     }
     this.isConnecting = false;
-    console.log("WebSocketManager: Manually disconnected.");
+    this.connectionState = false;
+    this.notifyStateChange();
   }
 
   public sendMessage(message: unknown) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(message));
-    } else {
-      console.error("WebSocket is not connected.");
     }
   }
 
-  /**
-   * 为特定消息类型添加处理器
-   * @param messageType 消息类型
-   * @param handler 处理器函数
-   * @returns 取消订阅的函数
-   */
   public addHandler<T>(messageType: MessageType, handler: MessageHandler<T>): () => void {
     if (!this.handlers.has(messageType)) {
       this.handlers.set(messageType, new Set());
@@ -112,17 +123,25 @@ class WebSocketManager {
     }
     return () => {};
   }
+
   public addStateListener(listener: () => void): () => void {
     this.stateListeners.add(listener);
     return () => this.stateListeners.delete(listener);
   }
+
+  public addOpenListener(listener: () => void): () => void {
+    this.openListeners.add(listener);
+    return () => this.openListeners.delete(listener);
+  }
+
   public getState() {
     return { isConnected: this.connectionState, error: this.errorState };
   }
 
   private handleOpen() {
-    console.log("WebSocket connected");
     this.isConnecting = false;
+    this.hasOpenedCurrent = true;
+    this.reconnectAttempts = 0;
     this.connectionState = true;
     this.errorState = null;
     if (this.reconnectTimeoutId) {
@@ -130,49 +149,49 @@ class WebSocketManager {
       this.reconnectTimeoutId = null;
     }
     this.notifyStateChange();
+    this.openListeners.forEach((fn) => fn());
   }
 
   private handleMessage(event: MessageEvent) {
-    if (typeof event.data !== "string") {
-      console.error("binary data is not supported");
-      return;
-    }
-
+    if (typeof event.data !== "string") return;
     try {
       const message: WebSocketMessage = JSON.parse(event.data);
       const handlers = this.handlers.get(message.type);
       if (handlers) {
         handlers.forEach((handler) => handler(message.data, message));
-      } else {
-        console.warn(`No handlers registered for message type: ${message.type}`);
-        console.debug("Received message:", message);
       }
-    } catch (error) {
-      console.error("Failed to parse WebSocket message:", error);
+    } catch {
+      // 忽略畸形帧
     }
+  }
+
+  private scheduleReconnect(navigate: ReturnType<typeof useNavigate>) {
+    if (this.manualClosed || this.reconnectTimeoutId) return;
+    if (import.meta.env.DEV && import.meta.env.PUBLIC_DEV_ENABLE_WS === "false") return;
+    const delay = Math.min(10_000, 2000 * 2 ** Math.min(this.reconnectAttempts, 2));
+    this.reconnectAttempts += 1;
+    this.reconnectTimeoutId = setTimeout(() => {
+      this.reconnectTimeoutId = null;
+      this.connect(this.url, navigate);
+    }, delay);
   }
 
   private handleClose(navigate: ReturnType<typeof useNavigate>, event: CloseEvent) {
-    console.log("WebSocket disconnected:", event.reason);
     this.ws = null;
     this.isConnecting = false;
     this.connectionState = false;
-    this.errorState = event.reason || "WebSocket closed unexpectedly";
-    this.notifyStateChange();
+    this.errorState = event.reason || "WebSocket disconnected";
 
-    // Reconnect logic
-    if (!this.reconnectTimeoutId && import.meta.env.PUBLIC_DEV_ENABLE_WS === "true") {
-      console.log("WebSocketManager: Scheduling reconnect in 5s...");
-      this.reconnectTimeoutId = setTimeout(() => {
-        this.reconnectTimeoutId = null;
-        this.connect(this.url, navigate);
-      }, 5000);
+    // 若首次握手就未成功（常见于反代/WebView 剥离 Sec-WebSocket-Protocol），下次重连自动切换 query 鉴权
+    if (!this.hasOpenedCurrent) {
+      this.useQueryFallback = !this.useQueryFallback;
     }
+    this.notifyStateChange();
+    this.scheduleReconnect(navigate);
   }
 
-  private handleError(event: Event) {
-    console.error("WebSocket error:", event);
-    this.errorState = "WebSocket error occurred.";
+  private handleError() {
+    this.errorState = "WebSocket error";
     this.notifyStateChange();
     this.ws?.close();
   }
@@ -184,27 +203,17 @@ class WebSocketManager {
 
 export const webSocketManager = WebSocketManager.getInstance();
 
-/**
- * useWebSocket Hook
- *
- * This hook provides an interface to the global WebSocketManager singleton.
- * It allows components to subscribe to WebSocket state and messages.
- */
 export const useWebSocket = (url: string) => {
   const navigate = useNavigate();
   const [state, setState] = useState(webSocketManager.getState());
   const managerRef = useRef(webSocketManager);
 
   useEffect(() => {
-    // Function to update state from manager
     const handleStateChange = () => {
       setState(webSocketManager.getState());
     };
-    // Connect on mount if not already connected
     managerRef.current.connect(url, navigate);
-    // Subscribe to state changes
     const unsubscribe = managerRef.current.addStateListener(handleStateChange);
-    // On component unmount, clean up the listener
     return () => unsubscribe();
   }, [url, navigate]);
 

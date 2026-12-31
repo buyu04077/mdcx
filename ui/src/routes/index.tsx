@@ -14,11 +14,12 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { lazy, memo, Suspense, useDeferredValue, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   apiGetFailedList,
+  apiGetScrapeSnapshot,
   apiGetScrapeStatus,
   apiRetryFailedList,
   apiStartScrape,
@@ -43,7 +44,9 @@ import {
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
-import { type QueueItemStatus, type ScrapeQueueItem, useScrapeStore } from "@/store/scrapeStore";
+import type { WebSocketMessage } from "@/hooks/useWebSocket";
+import { type LogEntry, useLogStore } from "@/store/logStore";
+import { type QueueItemStatus, type ScrapeQueueItem, type ShowDataPayload, useScrapeStore } from "@/store/scrapeStore";
 
 const HistoryDialog = lazy(() => import("@/components/HistoryDialog").then((m) => ({ default: m.HistoryDialog })));
 const InspectorDrawer = lazy(() =>
@@ -123,6 +126,7 @@ function ScrapeHomePage() {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { showSuccess, showError, showInfo } = useToast();
 
   const items = useScrapeStore((s) => s.items);
@@ -130,14 +134,17 @@ function ScrapeHomePage() {
   const progress = useScrapeStore((s) => s.progress);
   const statusText = useScrapeStore((s) => s.statusText);
   const setRunning = useScrapeStore((s) => s.setRunning);
+  const beginScrapeRun = useScrapeStore((s) => s.beginScrapeRun);
+  const hydrateSnapshot = useScrapeStore((s) => s.hydrateSnapshot);
   const triggerPrivacyHide = useScrapeStore((s) => s.triggerGlobalHidePreview);
+  const liveFilePath = useLogStore((s) => s.liveFilePath);
+  const liveResultText = useLogStore((s) => s.liveResultText);
 
   const configQ = useQuery({ ...getCurrentConfigOptions(), retry: false });
-  // 性能优化：空闲时停止轮询，仅在刮削运行期间 4s 轮询状态
   const statusQ = useQuery({
     queryKey: ["scrapeStatus"],
     queryFn: apiGetScrapeStatus,
-    refetchInterval: isRunning ? 4000 : false,
+    staleTime: 10_000,
     retry: false,
   });
   const vpnQ = useQuery({
@@ -146,6 +153,77 @@ function ScrapeHomePage() {
     staleTime: 60_000,
     retry: false,
   });
+
+  // 双保险同步：运行期间每 2 秒自动拉取后端权威快照，即使手机/飞牛 App 拦截或断开 WebSocket，进度条与队列也实时推进并在结束时自动收尾
+  const shouldPollSnapshot = isRunning || Boolean(statusQ.data?.running);
+  const snapshotQ = useQuery({
+    queryKey: ["scrapeSnapshotLive"],
+    queryFn: apiGetScrapeSnapshot,
+    enabled: shouldPollSnapshot,
+    refetchInterval: shouldPollSnapshot ? 2000 : false,
+    staleTime: 0,
+    retry: false,
+  });
+
+  const prevRunningRef = useRef(false);
+  const applySnapshot = useCallback(
+    (snap: Awaited<ReturnType<typeof apiGetScrapeSnapshot>>) => {
+      hydrateSnapshot(
+        {
+          running: snap.running,
+          progress: snap.progress,
+          status_text: snap.status_text,
+          queue: (snap.queue || []).map((q) => ({
+            ...q,
+            show_data: q.show_data as ShowDataPayload | null,
+          })),
+          failed_lines: snap.failed_lines || [],
+        },
+        { force: true },
+      );
+      useLogStore.getState().setLiveStatus({
+        liveFilePath: snap.current_file_path ?? "",
+        liveResultText: snap.result_text ?? "",
+      });
+      if (snap.logs?.length) {
+        useLogStore.getState().hydrateLogs(snap.logs as unknown as WebSocketMessage<LogEntry>[]);
+      }
+    },
+    [hydrateSnapshot],
+  );
+
+  useEffect(() => {
+    if (snapshotQ.data) {
+      applySnapshot(snapshotQ.data);
+    }
+  }, [snapshotQ.data, applySnapshot]);
+
+  // 监测从运行中 -> 完成结束：自动刷新失败数、剩余任务数与片库预览缓存
+  useEffect(() => {
+    if (prevRunningRef.current && !isRunning) {
+      queryClient.invalidateQueries({ queryKey: ["scrapeStatus"] });
+      queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] });
+    }
+    prevRunningRef.current = isRunning;
+  }, [isRunning, queryClient]);
+
+  // 手机切回前台 / 解锁屏幕时立即补拉一次后端快照
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        apiGetScrapeSnapshot()
+          .then((snap) => {
+            applySnapshot(snap);
+            if (!snap.running) {
+              queryClient.invalidateQueries({ queryKey: ["scrapeStatus"] });
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [applySnapshot, queryClient]);
 
   const startScrape = useMutation({ mutationFn: (useRemain: boolean) => apiStartScrape(useRemain) });
   const stopScrape = useMutation({ mutationFn: apiStopScrape });
@@ -180,7 +258,7 @@ function ScrapeHomePage() {
   const flatVideoDirB = (vaultCfg?.video_output_dir || "").trim() || dirB;
   const vaultDirC = (vaultCfg?.vault_dir || "").trim() || "MDCx_Vault";
 
-  const runningNow = isRunning || Boolean(statusQ.data?.running);
+  const runningNow = isRunning;
   const failedTotal = statusQ.data?.failed_count ?? 0;
   const remainCount = statusQ.data?.remain_count ?? 0;
 
@@ -219,7 +297,7 @@ function ScrapeHomePage() {
     showInfo(useRemain ? "正在续刮上次未完成任务..." : "正在启动批量刮削...");
     try {
       await startScrape.mutateAsync(useRemain);
-      setRunning(true);
+      beginScrapeRun();
       showSuccess("刮削任务已启动");
       statusQ.refetch();
     } catch (error) {
@@ -251,7 +329,7 @@ function ScrapeHomePage() {
   const handleRetryFailed = async () => {
     try {
       const resp = await retryFailedMut.mutateAsync();
-      setRunning(true);
+      beginScrapeRun();
       showSuccess(resp.message);
       setFailedOpen(false);
     } catch (e) {
@@ -348,6 +426,16 @@ function ScrapeHomePage() {
           <Typography variant="h6" sx={{ fontWeight: 800, color: "#ffffff", mt: 0.2 }}>
             {runningNow ? `整理进行中 ${Math.round(progress)}%` : "开始整理媒体库"}
           </Typography>
+          {runningNow && (liveResultText || liveFilePath) && (
+            <Typography
+              variant="caption"
+              className="mono"
+              noWrap
+              sx={{ color: "rgba(255,255,255,0.88)", display: "block", mt: 0.35, fontSize: "0.7rem" }}
+            >
+              {liveResultText || liveFilePath.replace(/\s+/g, " ")}
+            </Typography>
+          )}
         </Box>
 
         {/* Clean Flow Path Pill */}
@@ -628,7 +716,7 @@ function ScrapeHomePage() {
             open={previewOpen}
             onClose={() => setPreviewOpen(false)}
             onStarted={() => {
-              setRunning(true);
+              beginScrapeRun();
               statusQ.refetch();
             }}
           />

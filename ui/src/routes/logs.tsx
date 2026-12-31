@@ -1,14 +1,17 @@
 import { Box, Button, Chip, IconButton, InputAdornment, Paper, TextField, Tooltip, Typography } from "@mui/material";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { apiGetScrapeSnapshot } from "@/api/studioApi";
 import { ArrowDownIcon, CopyIcon, SearchIcon, TrashIcon } from "@/components/ObsidianIcons";
 import { WebSocketStatus } from "@/components/WebSocketStatus";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
+import { useWebSocketContext } from "@/contexts/WebSocketProvider";
 import { useTheme } from "@/hooks/useTheme";
 import type { WebSocketMessage } from "@/hooks/useWebSocket";
 import { type LogEntry, useLogStore } from "@/store/logStore";
-import { useScrapeStore } from "@/store/scrapeStore";
+import { type ShowDataPayload, useScrapeStore } from "@/store/scrapeStore";
 
 export const Route = createFileRoute("/logs")({
   component: LogsComponent,
@@ -119,6 +122,42 @@ function LogsComponent() {
   const isRunning = useScrapeStore((s) => s.isRunning);
   const progress = useScrapeStore((s) => s.progress);
   const statusText = useScrapeStore((s) => s.statusText);
+  const { isConnected } = useWebSocketContext();
+
+  // 当 WebSocket 断开且刮削运行中时，每 2.5s 自动拉取后端快照回补日志与实时状态条
+  const fallbackSnapQ = useQuery({
+    queryKey: ["logsSnapshotFallback"],
+    queryFn: apiGetScrapeSnapshot,
+    enabled: isRunning && !isConnected,
+    refetchInterval: isRunning && !isConnected ? 2500 : false,
+    staleTime: 0,
+    retry: false,
+  });
+
+  useEffect(() => {
+    const snap = fallbackSnapQ.data;
+    if (!snap) return;
+    useScrapeStore.getState().hydrateSnapshot(
+      {
+        running: snap.running,
+        progress: snap.progress,
+        status_text: snap.status_text,
+        queue: (snap.queue || []).map((q) => ({
+          ...q,
+          show_data: q.show_data as ShowDataPayload | null,
+        })),
+        failed_lines: snap.failed_lines || [],
+      },
+      { force: true },
+    );
+    if (snap.logs?.length) {
+      useLogStore.getState().hydrateLogs(snap.logs as unknown as WebSocketMessage<LogEntry>[]);
+    }
+    useLogStore.getState().setLiveStatus({
+      liveFilePath: snap.current_file_path ?? "",
+      liveResultText: snap.result_text ?? "",
+    });
+  }, [fallbackSnapQ.data]);
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const { showSuccess } = useToast();

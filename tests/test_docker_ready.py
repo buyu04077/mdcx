@@ -268,3 +268,44 @@ def test_docker_and_fnos_deploy_artifacts_present_and_clean():
     assert "actions/upload-artifact@v4" in workflow
     assert "ghcr.io" in workflow
     assert workflow.index("Push verified image tags to GHCR") < workflow.index("Package fnOS native application (.fpk)")
+
+
+def test_websocket_query_auth_fallback_and_signal_snapshot_progression():
+    """验证 WebSocket 支持子协议与 query api_key 双通道鉴权、无测试刷屏循环，且信号快照完整记录进度。"""
+    import base64
+
+    import server
+    from mdcx.server.config import API_KEY
+    from mdcx.server.signals import signal as server_signal
+
+    client = TestClient(server.app)
+
+    # 1) 方式 A：子协议鉴权
+    b64_key = base64.urlsafe_b64encode(API_KEY.encode("utf-8")).decode("ascii").rstrip("=")
+    with client.websocket_connect("/api/v1/ws/", subprotocols=["v1.mdcx", f"base64.ws.key.{b64_key}"]) as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "connect"
+        assert hello["data"]["status"] == "connected"
+
+    # 2) 方式 B：query api_key 鉴权（兼容剥离 Sec-WebSocket-Protocol 的反代/App WebView）
+    with client.websocket_connect(f"/api/v1/ws/?api_key={API_KEY}") as ws:
+        hello = ws.receive_json()
+        assert hello["type"] == "connect"
+        assert hello["data"]["status"] == "connected"
+
+    # 3) ServerSignals 进度推进与快照同步
+    server_signal.change_buttons_status.emit()
+    server_signal.exec_set_processbar.emit(0)
+    server_signal.show_scrape_info("🔎 已刮削 1/4")
+    server_signal.exec_set_processbar.emit(25)
+    snap_mid = server_signal.get_snapshot()
+    assert snap_mid["running"] is True
+    assert snap_mid["progress"] == 25
+    assert "1/4" in snap_mid["status_text"]
+
+    server_signal.exec_set_processbar.emit(100)
+    server_signal.reset_buttons_status.emit()
+    snap_end = server_signal.get_snapshot()
+    assert snap_end["running"] is False
+    assert snap_end["progress"] == 100
+

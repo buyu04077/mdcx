@@ -28,7 +28,7 @@ def _jsonify(val: Any) -> Any:
         return val.as_posix()
     if isinstance(val, dict):
         return {str(k): _jsonify(v) for k, v in val.items()}
-    if isinstance(val, (list, tuple, set)):
+    if isinstance(val, list | tuple | set):
         return [_jsonify(v) for v in val]
     return val
 
@@ -154,6 +154,9 @@ class ServerSignals:
         with self.state_lock:
             self.is_scraping = True
             self.current_progress = 0
+            self.current_status_text = "正在扫描待刮削目录..."
+            self.current_file_path = ""
+            self.current_result_text = ""
             self.recent_queue.clear()
             self.recent_failed_lines.clear()
             trigger = self.current_trigger_mode
@@ -221,9 +224,10 @@ class ServerSignals:
     def _emit_set_processbar(self, value: int):
         with self.state_lock:
             self.current_progress = max(0, min(100, int(value)))
+            desc = self.current_status_text
         message = WebSocketMessage(
             type=MessageType.PROGRESS,
-            data={"progress": value, "total": 100, "percentage": value, "description": "Processing..."},
+            data={"progress": value, "total": 100, "percentage": value, "description": desc},
         )
         self._schedule_broadcast(message)
 

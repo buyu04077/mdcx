@@ -75,8 +75,12 @@ class WebSocketManager:
                 pass
 
     async def connect(self, websocket: WebSocket, client_id: str | None = None) -> str:
-        """接受新的 WebSocket 连接"""
-        await websocket.accept(subprotocol=WS_PROTOCOL)
+        """接受新的 WebSocket 连接（仅在客户端声明了 WS_PROTOCOL 子协议时回传对应 subprotocol，兼容反代回退）"""
+        offered = [p.strip() for p in (websocket.headers.get("sec-websocket-protocol") or "").split(",") if p.strip()]
+        if WS_PROTOCOL in offered:
+            await websocket.accept(subprotocol=WS_PROTOCOL)
+        else:
+            await websocket.accept()
 
         if client_id is None:
             client_id = str(uuid.uuid4())
@@ -312,22 +316,6 @@ class WebSocketHandler:
         """处理单个客户端连接"""
         actual_client_id = await self.manager.connect(websocket, client_id)
 
-        async def test_log_to_all():
-            while actual_client_id in self.manager._connections:
-                await asyncio.sleep(1)
-                await self.manager.send_to_client(
-                    actual_client_id,
-                    WebSocketMessage(
-                        type=MessageType.CUSTOM,
-                        data={
-                            "message": f"Test log from client {actual_client_id}",
-                            "timestamp": datetime.now().isoformat(),
-                        },
-                        client_id=actual_client_id,
-                    ),
-                )
-
-        asyncio.create_task(test_log_to_all())
         try:
             while True:
                 # 接收消息

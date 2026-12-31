@@ -80,23 +80,28 @@ interface ScrapeStore {
   netLogs: NetworkLogEntry[];
   failedLines: string[];
   privacyNonce: number;
+  startedAt: number;
 
   upsertFromSignal: (status: "succ" | "fail", showData: ShowDataPayload | null, realNumber: string) => void;
   updateActiveFromMainInfo: (showData: ShowDataPayload | null) => void;
   setProgress: (percentage: number, description?: string) => void;
   setRunning: (running: boolean) => void;
+  beginScrapeRun: () => void;
   setStatusText: (text: string) => void;
   addNetLog: (text: string) => void;
   clearNetLogs: () => void;
   setFailedLines: (text: string) => void;
   appendFailedLine: (text: string) => void;
-  hydrateSnapshot: (snap: {
-    running: boolean;
-    progress: number;
-    status_text: string;
-    queue: { status: "succ" | "fail"; show_data: ShowDataPayload | null; real_number: string; timestamp?: string }[];
-    failed_lines: string[];
-  }) => void;
+  hydrateSnapshot: (
+    snap: {
+      running: boolean;
+      progress: number;
+      status_text: string;
+      queue: { status: "succ" | "fail"; show_data: ShowDataPayload | null; real_number: string; timestamp?: string }[];
+      failed_lines: string[];
+    },
+    options?: { force?: boolean },
+  ) => void;
   loadHistoryItems: (items: ScrapeQueueItem[]) => void;
   clearQueue: () => void;
   triggerGlobalHidePreview: () => void;
@@ -168,6 +173,7 @@ export const useScrapeStore = create<ScrapeStore>()(
     netLogs: [],
     failedLines: [],
     privacyNonce: 0,
+    startedAt: 0,
 
     upsertFromSignal: (status, showData, realNumber) =>
       set((state) => {
@@ -199,13 +205,32 @@ export const useScrapeStore = create<ScrapeStore>()(
       }),
 
     setProgress: (percentage, description) =>
-      set({
-        progress: Math.max(0, Math.min(100, Math.round(percentage))),
-        isRunning: percentage > 0 && percentage < 100,
-        ...(description ? { statusText: description } : {}),
+      set((state) => {
+        const pct = Math.max(0, Math.min(100, Math.round(percentage)));
+        const validDesc = description && description !== "Processing..." ? description : undefined;
+        // 绝不把启动瞬间的 0% 误判为 isRunning=false；运行态仅由 scrape_state / snapshot 权威更新
+        return {
+          progress: pct,
+          isRunning: state.isRunning || (pct > 0 && pct < 100),
+          ...(validDesc ? { statusText: validDesc } : {}),
+        };
       }),
 
-    setRunning: (running) => set({ isRunning: running }),
+    setRunning: (running) =>
+      set((state) => ({
+        isRunning: running,
+        startedAt: running ? state.startedAt || Date.now() : 0,
+      })),
+
+    beginScrapeRun: () =>
+      set({
+        isRunning: true,
+        progress: 0,
+        statusText: "正在扫描待刮削目录...",
+        items: [],
+        failedLines: [],
+        startedAt: Date.now(),
+      }),
 
     setStatusText: (text) => set({ statusText: text }),
 
@@ -229,8 +254,9 @@ export const useScrapeStore = create<ScrapeStore>()(
         failedLines: [...state.failedLines, text.trim()].filter(Boolean),
       })),
 
-    hydrateSnapshot: (snap) =>
+    hydrateSnapshot: (snap, options) =>
       set((state) => {
+        const force = Boolean(options?.force);
         const hydratedItems: ScrapeQueueItem[] = [];
         for (const ev of snap.queue || []) {
           const item = toQueueItem(ev.status === "succ" ? "done" : "failed", ev.show_data, ev.real_number);
@@ -239,12 +265,33 @@ export const useScrapeStore = create<ScrapeStore>()(
             hydratedItems.push(item);
           }
         }
+        // 启动宽限期（2.5 秒内）：防止点击启动后立即拉取快照读到后端尚未置 True 的旧 running=false
+        const inStartupGrace = !snap.running && state.isRunning && state.startedAt > 0 && Date.now() - state.startedAt < 2500;
+        const nextRunning = inStartupGrace ? true : snap.running;
+
+        let nextItems = state.items;
+        if (force || state.items.length === 0) {
+          if (hydratedItems.length > 0) {
+            if (nextRunning) {
+              const doneCodes = new Set(hydratedItems.map((i) => i.code));
+              const activePending = state.items.filter((i) => i.status === "running" && !doneCodes.has(i.code));
+              nextItems = [...activePending, ...hydratedItems].slice(0, 500);
+            } else {
+              nextItems = hydratedItems;
+            }
+          } else if (nextRunning && !inStartupGrace) {
+            nextItems = state.items.filter((i) => i.status === "running");
+          }
+        }
+
         return {
-          isRunning: snap.running,
-          progress: snap.progress,
-          statusText: snap.status_text || state.statusText,
-          items: state.items.length > 0 ? state.items : hydratedItems,
-          failedLines: state.failedLines.length > 0 ? state.failedLines : snap.failed_lines || [],
+          isRunning: nextRunning,
+          startedAt: nextRunning ? state.startedAt : 0,
+          progress: inStartupGrace ? state.progress : Math.max(0, Math.min(100, Math.round(snap.progress ?? 0))),
+          statusText: inStartupGrace ? state.statusText : snap.status_text || state.statusText,
+          items: nextItems,
+          failedLines:
+            force || state.failedLines.length === 0 ? snap.failed_lines || [] : state.failedLines,
         };
       }),
 
