@@ -21,7 +21,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AxiosError } from "axios";
 import { lazy, type ReactNode, Suspense, useEffect, useState } from "react";
-import { apiListConfigs, type VaultConfigData } from "@/api/studioApi";
+import { apiGetAuthPolicy, apiListConfigs, type VaultConfigData } from "@/api/studioApi";
 import { apiGetVpnStatus } from "@/api/vpnApi";
 import {
   createConfigMutation,
@@ -40,6 +40,7 @@ import {
   FolderIcon,
   GlobeIcon,
   InfoCircleIcon,
+  KeyIcon,
   MonitorIcon,
   MoonIcon,
   PlusIcon,
@@ -69,12 +70,15 @@ const ConfigTransferDialog = lazy(() =>
 const SchedulerCard = lazy(() =>
   import("@/components/SchedulerCard").then((m) => ({ default: m.SchedulerCard })),
 );
+const SecuritySettingsCard = lazy(() =>
+  import("@/components/SecuritySettingsCard").then((m) => ({ default: m.SecuritySettingsCard })),
+);
 
 export const Route = createFileRoute("/settings")({
   component: SettingsComponent,
 });
 
-type SettingsSubPage = null | "dirs" | "emby" | "rules" | "automation" | "expert";
+type SettingsSubPage = null | "dirs" | "emby" | "rules" | "automation" | "expert" | "security";
 
 const SUB_PAGE_META: Record<Exclude<SettingsSubPage, null>, { title: string; subtitle: string }> = {
   dirs: {
@@ -96,6 +100,10 @@ const SUB_PAGE_META: Record<Exclude<SettingsSubPage, null>, { title: string; sub
   expert: {
     title: "全部 140+ 专家参数",
     subtitle: "按分类检索并微调底层全部 JSON Schema 参数",
+  },
+  security: {
+    title: "访问安全（内外网密钥）",
+    subtitle: "内网与飞牛客户端自动免密，外网访问自动启用密钥保护",
   },
 };
 
@@ -200,6 +208,11 @@ function SettingsComponent() {
   const vpnQ = useQuery({
     queryKey: ["vpnStatus"],
     queryFn: apiGetVpnStatus,
+    retry: false,
+  });
+  const authPolicyQ = useQuery({
+    queryKey: ["authPolicy"],
+    queryFn: apiGetAuthPolicy,
     retry: false,
   });
 
@@ -346,6 +359,13 @@ function SettingsComponent() {
   const translatorSummary = translateBy[0] ? translateBy[0].toUpperCase() : "未启用翻译";
   const vpnRunning = Boolean(vpnQ.data?.running);
   const themeLabel = mode === "light" ? "浅色" : mode === "dark" ? "深色" : "跟随系统";
+  const authPolicySummary = (() => {
+    const p = authPolicyQ.data;
+    if (!p) return "智能分流";
+    if (p.mode === "none") return "已关闭密钥";
+    if (p.mode === "always") return "内外网全加密";
+    return p.has_api_key ? "内网免密 · 外网验密" : "内网免密（未设外网密钥）";
+  })();
 
   // ==================== Level-2 Sub-Page View ====================
   if (subPage !== null) {
@@ -393,29 +413,31 @@ function SettingsComponent() {
               )}
             </Box>
 
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.65, flexShrink: 0 }}>
-              {subPage === "expert" && (
-                <Tooltip title="恢复出厂默认配置">
-                  <IconButton size="small" onClick={handleReset} disabled={resetConfig.isPending}>
-                    <RefreshIcon sx={{ fontSize: 15 }} />
-                  </IconButton>
-                </Tooltip>
-              )}
-              <Button
-                variant="contained"
-                size="small"
-                onClick={handleSave}
-                disabled={updateConfig.isPending || !isDirty}
-                sx={{
-                  borderRadius: 999,
-                  px: 1.75,
-                  color: "#ffffff",
-                  "&:hover": { color: "#ffffff" },
-                }}
-              >
-                {updateConfig.isPending ? "保存中..." : "保存配置"}
-              </Button>
-            </Box>
+            {subPage !== "security" && (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 0.65, flexShrink: 0 }}>
+                {subPage === "expert" && (
+                  <Tooltip title="恢复出厂默认配置">
+                    <IconButton size="small" onClick={handleReset} disabled={resetConfig.isPending}>
+                      <RefreshIcon sx={{ fontSize: 15 }} />
+                    </IconButton>
+                  </Tooltip>
+                )}
+                <Button
+                  variant="contained"
+                  size="small"
+                  onClick={handleSave}
+                  disabled={updateConfig.isPending || !isDirty}
+                  sx={{
+                    borderRadius: 999,
+                    px: 1.75,
+                    color: "#ffffff",
+                    "&:hover": { color: "#ffffff" },
+                  }}
+                >
+                  {updateConfig.isPending ? "保存中..." : "保存配置"}
+                </Button>
+              </Box>
+            )}
           </Box>
           <Typography variant="caption" color="text.secondary">
             {meta.subtitle}
@@ -429,7 +451,9 @@ function SettingsComponent() {
             </Box>
           }
         >
-          {subPage === "expert" ? (
+          {subPage === "security" ? (
+            <SecuritySettingsCard />
+          ) : subPage === "expert" ? (
             <ExpertSettingsPanel draftData={draftData} onChange={handleFormChange} onSubmit={handleSave} />
           ) : (
             <SimpleSettingsView
@@ -622,8 +646,18 @@ function SettingsComponent() {
         />
       </Paper>
 
-      {/* Group 3: Files, Theme & About */}
+      {/* Group 3: Security, Files, Theme & About */}
       <Paper sx={{ borderRadius: "20px", overflow: "hidden" }}>
+        <SettingRow
+          icon={<KeyIcon sx={{ fontSize: 17 }} />}
+          iconBg="rgba(5, 150, 105, 0.12)"
+          iconColor={tokens.ok}
+          title="访问安全（内外网密钥）"
+          subtitle="内网与飞牛客户端免密，外网直连/反代保留密钥"
+          rightText={authPolicySummary}
+          rightAccent={authPolicyQ.data?.mode === "lan_bypass" && authPolicyQ.data?.has_api_key ? tokens.ok : undefined}
+          onClick={() => setSubPage("security")}
+        />
         <SettingRow
           icon={<GlobeIcon sx={{ fontSize: 17 }} />}
           iconBg={tokens.surfaceSubtle}
@@ -655,7 +689,7 @@ function SettingsComponent() {
           iconColor="text.secondary"
           title="关于 MDCx"
           subtitle="飞牛原生浅色 Bento · 版本说明与开源许可"
-          rightText="v2.11.4"
+          rightText="v2.12.0"
           onClick={() => navigate({ to: "/about" })}
           isLast
         />

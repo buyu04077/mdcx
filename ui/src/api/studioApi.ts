@@ -1387,3 +1387,44 @@ export async function apiGetUnifiedLibraryPreview(params?: {
   });
   return data;
 }
+
+// ==================== 智能内外网访问安全策略 ====================
+
+export type AuthPolicyMode = "lan_bypass" | "always" | "none";
+
+export interface AuthPolicyResponse {
+  mode: AuthPolicyMode;
+  has_api_key: boolean;
+  key_masked: string;
+  trusted_relay_domains: string[];
+  current_exempt: boolean;
+  current_channel: string;
+  client_ip: string;
+  request_host: string;
+}
+
+export async function apiGetAuthPolicy(): Promise<AuthPolicyResponse> {
+  const { data } = await client.get<Ok<AuthPolicyResponse>, unknown, true>({
+    url: "/api/v1/studio/auth-policy",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiUpdateAuthPolicy(body: {
+  mode?: AuthPolicyMode;
+  api_key?: string;
+  trusted_relay_domains?: string[];
+}): Promise<AuthPolicyResponse> {
+  const { data } = await client.put<Ok<AuthPolicyResponse>, unknown, true>({
+    url: "/api/v1/studio/auth-policy",
+    body,
+    headers: JSON_HEADERS,
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}

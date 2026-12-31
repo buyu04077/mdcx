@@ -41,19 +41,10 @@ if [ -f "${ENV_FILE}" ]; then
     . "${ENV_FILE}" 2>/dev/null || true
 fi
 
-# 密钥改为可选（默认内网免密）：
-# - 若安装向导或环境变量显式传入了非空 MDCX_API_KEY，则启用并记住该密钥
-# - 若从旧版强制密钥版本升级而来（SAVED_AUTH_MODE 为空），自动清空旧密钥切换为内网免密
-if [ -n "${MDCX_API_KEY:-}" ]; then
-    EFF_API_KEY="${MDCX_API_KEY}"
-    EFF_AUTH_MODE="custom"
-elif [ "${SAVED_AUTH_MODE}" = "custom" ] && [ -n "${SAVED_API_KEY}" ]; then
-    EFF_API_KEY="${SAVED_API_KEY}"
-    EFF_AUTH_MODE="custom"
-else
-    EFF_API_KEY=""
-    EFF_AUTH_MODE="none"
-fi
+# 智能内外网鉴权（默认 lan_bypass：内网与飞牛客户端免密，外网访问校验 MDCX_API_KEY）：
+# - 若环境变量或安装向导传入 MDCX_API_KEY，更新并记住；否则保留已保存密钥供外网校验（可在 WebUI 设置页随时调整）
+EFF_API_KEY="${MDCX_API_KEY:-${SAVED_API_KEY:-}}"
+EFF_AUTH_MODE="${MDCX_AUTH_MODE:-lan_bypass}"
 EFF_PORT="${MDCX_PORT:-${SAVED_PORT:-8000}}"
 EFF_DATA_HOST_DIR="${MDCX_DATA_HOST_DIR:-${SAVED_DATA_HOST_DIR:-${DEFAULT_DATA_HOST_DIR}}}"
 EFF_DATA_HOST_DIR="$(printf '%s' "${EFF_DATA_HOST_DIR}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s:/*$::')"
@@ -186,6 +177,7 @@ ESCAPED_DATA_HOST_DIR="$(printf '%s' "${EFF_DATA_HOST_DIR}" | sed 's/\\/\\\\/g;s
         printf '      - EXTRA_GIDS=%s\n' "${EXTRA_GIDS}"
     fi
     printf '      - UMASK=002\n'
+    printf '      - MDCX_AUTH_MODE=%s\n' "${EFF_AUTH_MODE}"
     printf '      - "MDCX_API_KEY=%s"\n' "$(printf '%s' "${EFF_API_KEY}" | sed 's/\\/\\\\/g;s/"/\\"/g')"
     printf '      - MDCX_DATA_DIR=/data\n'
     if [ "${MOUNT_LEGACY_MIGRATION}" = "true" ]; then
@@ -231,13 +223,14 @@ if [ "${RECREATE}" = "true" ]; then
     LIVE_DATA_SRC="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' mdcx 2>/dev/null || echo '')"
     LIVE_MEDIA_SRC="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/media"}}{{.Source}}{{end}}{{end}}' mdcx 2>/dev/null || echo '')"
     LIVE_API_KEY="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mdcx 2>/dev/null | awk -F= '$1=="MDCX_API_KEY"{sub(/^[^=]*=/,""); print; exit}' || echo '')"
+    LIVE_AUTH_MODE="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mdcx 2>/dev/null | awk -F= '$1=="MDCX_AUTH_MODE"{sub(/^[^=]*=/,""); print; exit}' || echo '')"
     if [ "${LIVE_DATA_SRC}" != "${EFF_DATA_HOST_DIR}" ]; then
         NEEDS_RECREATE="true"
         log_msg "Data mount changed: live=${LIVE_DATA_SRC:-none} target=${EFF_DATA_HOST_DIR}"
     fi
-    if [ "${LIVE_API_KEY}" != "${EFF_API_KEY}" ]; then
+    if [ "${LIVE_API_KEY}" != "${EFF_API_KEY}" ] || [ "${LIVE_AUTH_MODE}" != "${EFF_AUTH_MODE}" ]; then
         NEEDS_RECREATE="true"
-        log_msg "Auth mode changed (recreating container to apply MDCX_API_KEY)"
+        log_msg "Auth config changed (recreating container to apply MDCX_AUTH_MODE/MDCX_API_KEY)"
     fi
     if [ -n "${LIVE_MEDIA_SRC}" ]; then
         NEEDS_RECREATE="true"

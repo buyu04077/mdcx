@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -48,7 +48,8 @@ def create_app() -> FastAPI:
     init()
 
     from mdcx.server.api.v1 import api
-    from mdcx.server.config import AUTH_REQUIRED, CORS_ORIGINS
+    from mdcx.server.auth_policy import evaluate_request_auth, get_auth_policy
+    from mdcx.server.config import CORS_ORIGINS
     from mdcx.server.ws.auth import WebSocketProtocolBearerMiddleware
 
     app = FastAPI(title="MDCx API", version="2.0.0", lifespan=lifespan)
@@ -65,9 +66,17 @@ def create_app() -> FastAPI:
     app.include_router(api)
 
     @app.get("/health", include_in_schema=False)
-    async def healthcheck():
-        """无鉴权轻量健康检查端点（供 Docker HEALTHCHECK / 反代探活及前端探测鉴权状态使用）"""
-        return {"status": "ok", "version": "2.11.4", "auth_required": AUTH_REQUIRED}
+    async def healthcheck(request: Request):
+        """无鉴权轻量健康检查端点（供 Docker HEALTHCHECK / 反代探活及前端探测当前通道鉴权状态使用）"""
+        pol = get_auth_policy()
+        exempt, channel = evaluate_request_auth(request, policy=pol)
+        return {
+            "status": "ok",
+            "version": "2.12.0",
+            "auth_mode": pol.mode,
+            "auth_required": not exempt,
+            "channel": channel,
+        }
 
     ui_dist = Path("ui/dist").resolve()
     if ui_dist.is_dir():

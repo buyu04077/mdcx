@@ -98,8 +98,7 @@ function Auth() {
             </Box>
           </Box>
           <Typography variant="caption" sx={{ color: "text.secondary", lineHeight: 1.6, mt: 0.5 }}>
-            当前服务端启用了访问密钥保护，请输入环境变量 <Box component="code" className="mono">MDCX_API_KEY</Box>{" "}
-            对应的密钥（清空该环境变量重启即可关闭登录密钥）。
+            当前检测到外网访问（或已启用全量密钥保护），请输入外网访问密钥；在家庭局域网或飞牛客户端内直接打开可免密进入。
           </Typography>
         </Box>
 

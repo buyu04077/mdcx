@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from lxml import etree
 from pydantic import BaseModel, Field
@@ -29,6 +29,13 @@ from mdcx.models.enums import FileMode
 from mdcx.models.flags import Flags
 from mdcx.models.types import CrawlerInput
 from mdcx.number import get_file_number, is_uncensored
+from mdcx.server.auth_policy import (
+    AuthMode,
+    evaluate_request_auth,
+    get_auth_policy,
+    mask_api_key,
+    update_auth_policy,
+)
 from mdcx.server.config import SAFE_DIRS
 from mdcx.server.signals import signal as server_signal
 from mdcx.storage import (
@@ -1973,3 +1980,64 @@ async def query_actor_missing_radar(body: ActorMissingRadarRequest) -> ActorMiss
         owned_items=owned_items,
         warning=warning,
     )
+
+
+# ==================== 智能内外网访问安全策略 ====================
+
+
+class AuthPolicyResponse(BaseModel):
+    mode: AuthMode
+    has_api_key: bool
+    key_masked: str
+    trusted_relay_domains: list[str]
+    current_exempt: bool
+    current_channel: str
+    client_ip: str
+    request_host: str
+
+
+class UpdateAuthPolicyRequest(BaseModel):
+    mode: AuthMode | None = Field(default=None, description="lan_bypass=内网/飞牛免密外网需密, always=全量需密, none=关闭")
+    api_key: str | None = Field(default=None, description="传入非空字符串更新密钥；传空字符串清空密钥；不传则保持原密钥")
+    trusted_relay_domains: list[str] | None = Field(default=None, description="信任的飞牛中继域名后缀列表")
+
+
+def _build_auth_policy_response(request: Request) -> AuthPolicyResponse:
+    pol = get_auth_policy()
+    exempt, channel = evaluate_request_auth(request, policy=pol)
+    peer_ip = request.client.host if request.client else ""
+    req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").strip()
+    return AuthPolicyResponse(
+        mode=pol.mode,
+        has_api_key=bool(pol.api_key),
+        key_masked=mask_api_key(pol.api_key),
+        trusted_relay_domains=pol.trusted_relay_domains,
+        current_exempt=exempt,
+        current_channel=channel,
+        client_ip=peer_ip,
+        request_host=req_host,
+    )
+
+
+@router.get("/auth-policy", summary="获取当前内外网访问安全策略与连接通道", operation_id="getAuthPolicy")
+async def api_get_auth_policy(request: Request) -> AuthPolicyResponse:
+    return _build_auth_policy_response(request)
+
+
+@router.put("/auth-policy", summary="热更新内外网访问安全策略与外网密钥（无需重启）", operation_id="updateAuthPolicy")
+async def api_update_auth_policy(body: UpdateAuthPolicyRequest, request: Request) -> AuthPolicyResponse:
+    cur = get_auth_policy()
+    next_mode = body.mode if body.mode is not None else cur.mode
+    next_key = body.api_key.strip() if body.api_key is not None else cur.api_key
+    if next_mode in ("lan_bypass", "always") and not next_key:
+        raise HTTPException(
+            status_code=400,
+            detail="启用外网或全量密钥保护前，请先设置一个非空的访问密钥。",
+        )
+    update_auth_policy(
+        mode=body.mode,
+        api_key=body.api_key,
+        trusted_relay_domains=body.trusted_relay_domains,
+    )
+    return _build_auth_policy_response(request)
+
