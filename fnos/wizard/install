@@ -5,15 +5,10 @@
       {
         "type": "password",
         "field": "MDCX_API_KEY",
-        "label": "WebUI 登录密钥 (MDCX_API_KEY)",
+        "label": "WebUI 访问密钥（选填，留空即免密）",
         "initValue": "",
-        "rules": [
-          {
-            "required": true,
-            "message": "请设置登录密钥（打开 MDCx 网页或手机 App 时使用）"
-          }
-        ],
-        "tips": "用于保护你的 MDCx 网页与内置代理管理面板，请务必设置不易猜测的密钥"
+        "rules": [],
+        "tips": "留空即关闭访问密钥，内网打开即用（推荐）；如需公网暴露，再填写自定义登录密钥"
       },
       {
         "type": "text",

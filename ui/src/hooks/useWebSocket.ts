@@ -59,15 +59,13 @@ class WebSocketManager {
     this.isConnecting = true;
     this.hasOpenedCurrent = false;
 
-    const apiKey = localStorage.getItem("apiKey");
-    if (!apiKey) {
-      this.isConnecting = false;
-      navigate({ to: "/auth" });
-      return;
-    }
+    const apiKey = (localStorage.getItem("apiKey") || "").trim();
 
     try {
-      if (this.useQueryFallback) {
+      if (!apiKey) {
+        // 免密访问模式：直接建立纯标准 WebSocket，无需自定义子协议头
+        this.ws = new WebSocket(this.url);
+      } else if (this.useQueryFallback) {
         const sep = this.url.includes("?") ? "&" : "?";
         this.ws = new WebSocket(`${this.url}${sep}api_key=${encodeURIComponent(apiKey)}`);
       } else {
@@ -76,7 +74,9 @@ class WebSocketManager {
       }
     } catch {
       this.isConnecting = false;
-      this.useQueryFallback = !this.useQueryFallback;
+      if (apiKey) {
+        this.useQueryFallback = !this.useQueryFallback;
+      }
       this.scheduleReconnect(navigate);
       return;
     }

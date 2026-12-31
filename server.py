@@ -48,7 +48,7 @@ def create_app() -> FastAPI:
     init()
 
     from mdcx.server.api.v1 import api
-    from mdcx.server.config import CORS_ORIGINS
+    from mdcx.server.config import AUTH_REQUIRED, CORS_ORIGINS
     from mdcx.server.ws.auth import WebSocketProtocolBearerMiddleware
 
     app = FastAPI(title="MDCx API", version="2.0.0", lifespan=lifespan)
@@ -66,8 +66,8 @@ def create_app() -> FastAPI:
 
     @app.get("/health", include_in_schema=False)
     async def healthcheck():
-        """无鉴权轻量健康检查端点（供 Docker HEALTHCHECK / 反代探活使用）"""
-        return {"status": "ok", "version": "2.0.0"}
+        """无鉴权轻量健康检查端点（供 Docker HEALTHCHECK / 反代探活及前端探测鉴权状态使用）"""
+        return {"status": "ok", "version": "2.11.4", "auth_required": AUTH_REQUIRED}
 
     ui_dist = Path("ui/dist").resolve()
     if ui_dist.is_dir():

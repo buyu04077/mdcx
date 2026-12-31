@@ -36,8 +36,7 @@ fi
 
 if [ "$#" -eq 0 ]; then
   if [ -z "${MDCX_API_KEY:-}" ] && [ "${MDCX_DEV:-false}" != "true" ]; then
-    echo "[MDCx] ERROR: 未设置环境变量 MDCX_API_KEY！请在 Docker Compose 或飞牛容器环境变量中设置登录密钥后重启。" >&2
-    exit 1
+    echo "[MDCx] Notice: MDCX_API_KEY 未设置，已启用内网免密访问模式（如需公网暴露请配置 MDCX_API_KEY）。"
   fi
   set -- /app/.venv/bin/uvicorn server:app --host "$MDCX_HOST" --port "$MDCX_PORT"
 fi

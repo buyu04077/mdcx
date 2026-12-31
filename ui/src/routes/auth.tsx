@@ -1,6 +1,6 @@
 import { Alert, Box, Button, Paper, TextField, Typography } from "@mui/material";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { client } from "@/client/client.gen";
 import { getWebSocketConnections } from "@/client/sdk.gen";
 import { KeyIcon } from "@/components/ObsidianIcons";
@@ -16,6 +16,16 @@ function Auth() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // 若服务端已关闭访问密钥（内网免密模式），访问 /auth 自动直达工作台
+  useEffect(() => {
+    client.setConfig({ baseURL: import.meta.env.PROD ? "" : import.meta.env.PUBLIC_DEV_API_URL, auth: undefined });
+    getWebSocketConnections({ throwOnError: true })
+      .then(() => {
+        navigate({ to: "/", replace: true });
+      })
+      .catch(() => {});
+  }, [navigate]);
+
   const handleSave = async () => {
     if (!inputValue.trim()) return;
     setLoading(true);
@@ -24,7 +34,7 @@ function Auth() {
     try {
       const key = inputValue.trim();
       client.setConfig({ baseURL: import.meta.env.PROD ? "" : import.meta.env.PUBLIC_DEV_API_URL, auth: key });
-      await getWebSocketConnections();
+      await getWebSocketConnections({ throwOnError: true });
       localStorage.setItem("apiKey", key);
       history.canGoBack() ? history.back() : navigate({ to: "/" });
     } catch (e) {
@@ -88,8 +98,8 @@ function Auth() {
             </Box>
           </Box>
           <Typography variant="caption" sx={{ color: "text.secondary", lineHeight: 1.6, mt: 0.5 }}>
-            请输入部署时设置的访问密钥（默认 <Box component="code" className="mono">mdcx-change-me</Box> 或环境变量{" "}
-            <Box component="code" className="mono">MDCX_API_KEY</Box>）。
+            当前服务端启用了访问密钥保护，请输入环境变量 <Box component="code" className="mono">MDCX_API_KEY</Box>{" "}
+            对应的密钥（清空该环境变量重启即可关闭登录密钥）。
           </Typography>
         </Box>
 

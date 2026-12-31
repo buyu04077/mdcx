@@ -39,22 +39,27 @@ class Config(BaseSettings):
 
     @model_validator(mode="after")
     def validate_config(self):
-        """验证整体配置"""
-        # 开发模式下设置默认值
+        """验证整体配置（生产环境允许 MDCX_API_KEY 留空以关闭访问密钥，适合内网免密使用）"""
+        raw_key = (self.api_key or "").strip()
+        explicit_disabled = raw_key.lower() in ("none", "off", "false", "disabled")
+        if explicit_disabled:
+            self.api_key = ""
+        else:
+            self.api_key = raw_key
+
+        # 开发模式下设置默认值（除非显式禁用密钥，否则保留 test 以兼容鉴权单测）
         if self.dev or not is_server:
             if self.host not in ("localhost", "127.0.0.1") and not self.host.startswith("192.168"):
                 raise ValueError(
                     f"不允许在开发模式下监听非本地地址 {self.host}:{self.port}"
                     # todo 考虑任何情况下都不允许监听非本地地址, 必须使用 reverse proxy
                 )
-            if not self.api_key:
+            if not self.api_key and not explicit_disabled:
                 self.api_key = "test"
             if not self.safe_dirs:
                 self.safe_dirs = "~"
 
         # 验证必需配置
-        if not self.api_key:
-            raise ValueError("必须设置环境变量 MDCX_API_KEY")
         if not self.safe_dirs:
             raise ValueError("必须设置环境变量 MDCX_SAFE_DIRS")
         return self
@@ -90,6 +95,7 @@ try:
     IS_DEV = settings.dev
     API_KEY_HEADER = "X-API-KEY"
     API_KEY = settings.api_key
+    AUTH_REQUIRED = bool(API_KEY)
     SAFE_DIRS = settings.safe_dirs_list
     CORS_ORIGINS = [o.strip() for o in settings.cors_origins.split(",") if o.strip()] or ["*"]
     WS_PROTOCOL = "v1.mdcx"

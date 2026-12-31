@@ -16,6 +16,9 @@ class APIKeyHeader(APIKeyBase):
         self.scheme_name = scheme_name or self.__class__.__name__
 
     async def __call__(self, request: HTTPConnection) -> str | None:
+        # 当未配置 MDCX_API_KEY 时关闭鉴权，允许内网免密直连
+        if not API_KEY:
+            return ""
         api_key = request.headers.get(self.model.name)
         if api_key == API_KEY:
             return api_key

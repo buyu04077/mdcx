@@ -309,3 +309,48 @@ def test_websocket_query_auth_fallback_and_signal_snapshot_progression():
     assert snap_end["running"] is False
     assert snap_end["progress"] == 100
 
+
+def test_empty_api_key_enables_passwordless_lan_mode(tmp_path: Path):
+    """生产模式下不设置 MDCX_API_KEY（或留空）时，后端正常启动并关闭访问密钥鉴权（HTTP 与 WebSocket 均免密直连）。"""
+    data_dir = tmp_path / "lan_data"
+    media_dir = tmp_path / "lan_media"
+    media_dir.mkdir(parents=True)
+
+    env = os.environ.copy()
+    env.pop("MDCX_DEV", None)
+    env["MDCX_API_KEY"] = ""
+    env["MDCX_DATA_DIR"] = str(data_dir)
+    env["MDCX_SAFE_DIRS"] = str(media_dir)
+    env["MDCX_HOST"] = "0.0.0.0"
+    env["MDCX_CORS_ORIGINS"] = "*"
+
+    script = "\n".join(
+        [
+            "from fastapi.testclient import TestClient",
+            "import server",
+            "from mdcx.server.config import API_KEY, AUTH_REQUIRED",
+            "assert API_KEY == ''",
+            "assert AUTH_REQUIRED is False",
+            "c = TestClient(server.app)",
+            "h = c.get('/health')",
+            "assert h.status_code == 200 and h.json()['auth_required'] is False",
+            "r = c.get('/api/v1/ws/connections')",
+            "assert r.status_code == 200, r.text",
+            "with c.websocket_connect('/api/v1/ws/') as ws:",
+            "    hello = ws.receive_json()",
+            "    assert hello['type'] == 'connect'",
+            "print('PASSWORDLESS_OK')",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "PASSWORDLESS_OK" in proc.stdout
+
+

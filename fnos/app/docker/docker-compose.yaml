@@ -15,7 +15,7 @@ services:
       - PUID=${MDCX_PUID:-1000}
       - PGID=${MDCX_PGID:-1000}
       - UMASK=002
-      - MDCX_API_KEY=${MDCX_API_KEY:-mdcx-change-me}
+      - MDCX_API_KEY=${MDCX_API_KEY:-}
       - MDCX_DATA_DIR=/data
       - MDCX_SAFE_DIRS=/media
       - MDCX_CORS_ORIGINS=*

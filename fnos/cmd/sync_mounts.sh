@@ -29,6 +29,7 @@ log_msg() {
 
 # 读取上次持久化的向导与授权路径变量（刻意忽略旧版遗留的 SAVED_MEDIA_DIR，避免再次创建 Video 目录）
 SAVED_API_KEY=""
+SAVED_AUTH_MODE=""
 SAVED_PORT=""
 SAVED_DATA_HOST_DIR=""
 SAVED_PUID=""
@@ -40,7 +41,19 @@ if [ -f "${ENV_FILE}" ]; then
     . "${ENV_FILE}" 2>/dev/null || true
 fi
 
-EFF_API_KEY="${MDCX_API_KEY:-${SAVED_API_KEY:-mdcx-change-me}}"
+# 密钥改为可选（默认内网免密）：
+# - 若安装向导或环境变量显式传入了非空 MDCX_API_KEY，则启用并记住该密钥
+# - 若从旧版强制密钥版本升级而来（SAVED_AUTH_MODE 为空），自动清空旧密钥切换为内网免密
+if [ -n "${MDCX_API_KEY:-}" ]; then
+    EFF_API_KEY="${MDCX_API_KEY}"
+    EFF_AUTH_MODE="custom"
+elif [ "${SAVED_AUTH_MODE}" = "custom" ] && [ -n "${SAVED_API_KEY}" ]; then
+    EFF_API_KEY="${SAVED_API_KEY}"
+    EFF_AUTH_MODE="custom"
+else
+    EFF_API_KEY=""
+    EFF_AUTH_MODE="none"
+fi
 EFF_PORT="${MDCX_PORT:-${SAVED_PORT:-8000}}"
 EFF_DATA_HOST_DIR="${MDCX_DATA_HOST_DIR:-${SAVED_DATA_HOST_DIR:-${DEFAULT_DATA_HOST_DIR}}}"
 EFF_DATA_HOST_DIR="$(printf '%s' "${EFF_DATA_HOST_DIR}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s:/*$::')"
@@ -61,6 +74,7 @@ fi
 # 持久化保存最新有效配置，供下次升级或权限变更复用
 {
     printf 'SAVED_API_KEY=%q\n' "${EFF_API_KEY}"
+    printf 'SAVED_AUTH_MODE=%q\n' "${EFF_AUTH_MODE}"
     printf 'SAVED_PORT=%q\n' "${EFF_PORT}"
     printf 'SAVED_DATA_HOST_DIR=%q\n' "${EFF_DATA_HOST_DIR}"
     printf 'SAVED_PUID=%q\n' "${EFF_PUID}"
@@ -211,14 +225,19 @@ else
     ACTIVE_COMPOSE="${TMP_COMPOSE}"
 fi
 
-# 检查运行中的容器是否需要重建（/data 来源变化、仍残留旧 /media 宿主机绑定、或缺少刚授权目录）
+# 检查运行中的容器是否需要重建（/data 来源变化、密钥开关变化、仍残留旧 /media 宿主机绑定、或缺少刚授权目录）
 NEEDS_RECREATE="${COMPOSE_CHANGED}"
 if [ "${RECREATE}" = "true" ]; then
     LIVE_DATA_SRC="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' mdcx 2>/dev/null || echo '')"
     LIVE_MEDIA_SRC="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/media"}}{{.Source}}{{end}}{{end}}' mdcx 2>/dev/null || echo '')"
+    LIVE_API_KEY="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' mdcx 2>/dev/null | awk -F= '$1=="MDCX_API_KEY"{sub(/^[^=]*=/,""); print; exit}' || echo '')"
     if [ "${LIVE_DATA_SRC}" != "${EFF_DATA_HOST_DIR}" ]; then
         NEEDS_RECREATE="true"
         log_msg "Data mount changed: live=${LIVE_DATA_SRC:-none} target=${EFF_DATA_HOST_DIR}"
+    fi
+    if [ "${LIVE_API_KEY}" != "${EFF_API_KEY}" ]; then
+        NEEDS_RECREATE="true"
+        log_msg "Auth mode changed (recreating container to apply MDCX_API_KEY)"
     fi
     if [ -n "${LIVE_MEDIA_SRC}" ]; then
         NEEDS_RECREATE="true"
