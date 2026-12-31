@@ -9,6 +9,8 @@ export interface AiStatusResponse {
   llm_configured: boolean;
   llm_model: string;
   llm_url: string;
+  llm_key_set?: boolean;
+  llm_key_masked?: string;
   emby_configured: boolean;
   total_library_nfos: number;
   snapshots_count: number;
@@ -228,6 +230,23 @@ export interface TasteRadarResponse {
 export async function apiGetAiStatus(): Promise<AiStatusResponse> {
   const { data } = await client.get<Ok<AiStatusResponse>, unknown, true>({
     url: "/api/v1/studio/ai/status",
+    responseType: "json",
+    security: API_SECURITY,
+    throwOnError: true,
+  });
+  return data;
+}
+
+export async function apiUpdateAiLlmConfig(body: {
+  llm_url: string;
+  llm_model: string;
+  llm_key?: string;
+  clear_key?: boolean;
+}): Promise<AiStatusResponse> {
+  const { data } = await client.put<Ok<AiStatusResponse>, unknown, true>({
+    url: "/api/v1/studio/ai/llm-config",
+    body,
+    headers: JSON_HEADERS,
     responseType: "json",
     security: API_SECURITY,
     throwOnError: true,

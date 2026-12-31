@@ -5,25 +5,26 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, ValidationError
 
 from mdcx.config.manager import manager
 from mdcx.core.ai_helpers import (
     AuditIssueCode,
+    async_scan_library_nfo_records,
     audit_nfo_record,
     build_taste_radar,
     create_nfo_rollback_snapshot,
     fetch_emby_user_watch_data,
     find_similar_library_works,
+    get_cached_ai_library_count,
     is_llm_configured,
     list_nfo_rollback_snapshots,
+    mask_secret_key,
     parse_nfo_record,
     polish_nfo_records_with_ai,
     propose_ai_theme_collections,
-    resolve_local_library_dirs,
     restore_nfo_rollback_snapshot,
     scan_actor_alias_groups,
-    scan_library_nfo_records,
     semantic_search_library,
     test_llm_connectivity,
     update_nfo_xml_fields,
@@ -33,9 +34,10 @@ from mdcx.tools.emby_actor_image import refresh_emby_library
 
 from .files import get_allowed_media_dirs
 from .utils import check_path_access
-from .vault import invalidate_library_preview_cache
+from .vault import get_cached_library_preview_count, invalidate_library_preview_cache
 
 router = APIRouter(prefix="/studio/ai", tags=["AI 私人片库大脑"])
+_HTTP_URL_ADAPTER = TypeAdapter(HttpUrl)
 
 
 # ==================== Status & Connectivity ====================
@@ -45,9 +47,18 @@ class AiStatusResponse(BaseModel):
     llm_configured: bool
     llm_model: str
     llm_url: str
+    llm_key_set: bool = False
+    llm_key_masked: str = ""
     emby_configured: bool
     total_library_nfos: int
     snapshots_count: int
+
+
+class UpdateAiLlmConfigRequest(BaseModel):
+    llm_url: str = Field(..., min_length=1, description="OpenAI 兼容接口地址，如 https://api.deepseek.com/v1")
+    llm_model: str = Field(..., min_length=1, description="模型 ID，如 deepseek-chat / gpt-4o-mini")
+    llm_key: str | None = Field(default=None, description="API Key；留空则保留当前已保存密钥")
+    clear_key: bool = Field(default=False, description="True 时显式清空已保存的 API Key（用于本机免密 Ollama）")
 
 
 class TestLlmRequest(BaseModel):
@@ -62,29 +73,67 @@ class TestLlmResponse(BaseModel):
     message: str
 
 
-@router.get("/status", summary="获取 AI 模型配置、片库规模与回滚快照状态", operation_id="getAiBrainStatus")
-async def get_ai_status() -> AiStatusResponse:
+def _build_ai_status_snapshot() -> AiStatusResponse:
+    """毫秒级构建 AI 状态响应（绝不触发磁盘遍历，片库数优先复用内存缓存）。"""
     tc = manager.config.translate_config
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
     snaps = list_nfo_rollback_snapshots()
+    cached_count = get_cached_ai_library_count()
+    if cached_count is None:
+        cached_count = get_cached_library_preview_count()
+    raw_key = (tc.llm_key or "").strip()
     return AiStatusResponse(
         llm_configured=is_llm_configured(),
         llm_model=(tc.llm_model or "").strip(),
         llm_url=str(tc.llm_url or "").strip(),
-        emby_configured=bool((manager.config.emby_url or "").strip() and (manager.config.api_key or "").strip()),
-        total_library_nfos=len(records),
+        llm_key_set=bool(raw_key),
+        llm_key_masked=mask_secret_key(raw_key),
+        emby_configured=bool(str(manager.config.emby_url or "").strip() and (manager.config.api_key or "").strip()),
+        total_library_nfos=cached_count if cached_count is not None else -1,
         snapshots_count=len(snaps),
     )
+
+
+@router.get("/status", summary="获取 AI 模型配置、片库规模与回滚快照状态（毫秒级无扫盘）", operation_id="getAiBrainStatus")
+async def get_ai_status() -> AiStatusResponse:
+    return _build_ai_status_snapshot()
+
+
+@router.put("/llm-config", summary="快捷更新并保存 LLM 模型配置（与翻译 LLM 共用，立即生效）", operation_id="updateAiLlmConfig")
+async def api_update_llm_config(body: UpdateAiLlmConfigRequest) -> AiStatusResponse:
+    from mdcx.vpn.manager import refresh_runtime_clients
+
+    raw_url = body.llm_url.strip()
+    raw_model = body.llm_model.strip()
+    if not raw_url or not raw_model:
+        raise HTTPException(status_code=400, detail="请填写完整的 LLM API Host 与模型 ID")
+    try:
+        validated_url = _HTTP_URL_ADAPTER.validate_python(raw_url)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=f"LLM API Host 地址格式无效（需以 http:// 或 https:// 开头）：{raw_url}") from exc
+
+    tc = manager.config.translate_config
+    tc.llm_url = validated_url
+    tc.llm_model = raw_model
+    if body.clear_key:
+        tc.llm_key = ""
+    elif body.llm_key is not None and body.llm_key.strip():
+        tc.llm_key = body.llm_key.strip()
+
+    refresh_runtime_clients()
+    manager.save()
+    server_signal.show_log_text(f"🤖 已更新 AI 模型配置：{raw_model} @ {validated_url}")
+    return _build_ai_status_snapshot()
 
 
 @router.post("/test-llm", summary="测试 LLM 接口连通性与延迟", operation_id="testAiLlmConnection")
 async def api_test_llm(body: TestLlmRequest | None = None) -> TestLlmResponse:
     b = body or TestLlmRequest()
+    # 前端测试框若留空 key，回退使用当前已保存的 key
+    eff_key = b.llm_key if (b.llm_key is not None and b.llm_key.strip()) else None
     ok, elapsed_ms, msg = await test_llm_connectivity(
         llm_url=b.llm_url,
         llm_model=b.llm_model,
-        llm_key=b.llm_key,
+        llm_key=eff_key,
     )
     return TestLlmResponse(ok=ok, elapsed_ms=elapsed_ms, message=msg)
 
@@ -118,8 +167,7 @@ class AiQualityAuditResponse(BaseModel):
 
 @router.post("/audit", summary="0 Token 全库 NFO 质量体检（英文/日文残留/垃圾/串台/标签爆炸）", operation_id="auditAiNfoQuality")
 async def api_ai_quality_audit() -> AiQualityAuditResponse:
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records(refresh=True)
 
     counts_by_issue: dict[str, int] = {
         "english_pollution": 0,
@@ -403,8 +451,7 @@ class ActorAliasScanResponse(BaseModel):
 @router.post("/actors/scan", summary="扫描片库演员分裂组（0 Token 本地归一 + 可选 AI 识别）", operation_id="scanActorAliases")
 async def api_scan_actor_aliases(body: ActorAliasScanRequest | None = None) -> ActorAliasScanResponse:
     b = body or ActorAliasScanRequest()
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
     groups, total_unique, ai_used, ai_msg = await scan_actor_alias_groups(records, use_ai=b.use_ai)
     return ActorAliasScanResponse(
         total_movies=len(records),
@@ -451,8 +498,7 @@ async def api_apply_actor_aliases(body: ActorAliasApplyRequest) -> ActorAliasApp
     if not alias_to_target:
         raise HTTPException(status_code=400, detail="没有需要替换的演员别名映射")
 
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
 
     pending: list[tuple[Path, list[str]]] = []
     for rec in records:
@@ -558,8 +604,7 @@ class AiSemanticSearchResponse(BaseModel):
 
 @router.post("/search", summary="AI 大白话语义搜片（支持自然语言意图解析、同义扩词与重排）", operation_id="aiSemanticSearch")
 async def api_ai_semantic_search(body: AiSemanticSearchRequest) -> AiSemanticSearchResponse:
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
     items, ai_used, note, expanded = await semantic_search_library(
         records,
         query=body.query,
@@ -592,8 +637,7 @@ class AiSimilarResponse(BaseModel):
 async def api_ai_similar_works(body: AiSimilarRequest) -> AiSimilarResponse:
     if not body.nfo_path.strip() and not body.number.strip():
         raise HTTPException(status_code=400, detail="请提供目标作品的 nfo_path 或 number")
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
     anchor, sims = find_similar_library_works(
         records,
         nfo_path=body.nfo_path,
@@ -652,8 +696,7 @@ async def api_propose_theme_collections(body: ThemeCollectionsRequest | None = N
     from .studio import _canonical_javdb_number
 
     b = body or ThemeCollectionsRequest()
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
 
     emby_ok, emby_msg, emby_movies, _boxsets = await _fetch_emby_movies_and_boxsets()
     emby_id_by_canon: dict[str, str] = {}
@@ -757,8 +800,7 @@ class TasteRadarResponse(BaseModel):
 @router.post("/taste-radar", summary="结合 Emby 收藏/播放记录生成个人品味雷达与未看遗珠推荐", operation_id="buildAiTasteRadar")
 async def api_taste_radar(body: TasteRadarRequest | None = None) -> TasteRadarResponse:
     b = body or TasteRadarRequest()
-    v_dir, leg_dirs = resolve_local_library_dirs()
-    records = scan_library_nfo_records(vault_dir=v_dir, legacy_dirs=leg_dirs)
+    records = await async_scan_library_nfo_records()
     emby_ok, emby_msg, emby_items = await fetch_emby_user_watch_data()
     data = await build_taste_radar(
         records,

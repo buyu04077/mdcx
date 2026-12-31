@@ -646,7 +646,7 @@ export function SimpleSettingsView({ draftData, onPatch, schedulerSlot, section 
             标题与简介翻译
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            选择首选翻译引擎与目标语言（LLM 支持 OpenAI / DeepSeek / 本地 Ollama 等所有兼容接口）
+            选择首选翻译引擎与目标语言；此处填写的 LLM 配置会与「AI 私人片库大脑」自动共用（支持 DeepSeek / OpenAI / Gemini 兼容 / 本机 Ollama）
           </Typography>
         </Box>
 

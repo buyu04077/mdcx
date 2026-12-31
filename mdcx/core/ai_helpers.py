@@ -24,6 +24,34 @@ from mdcx.storage import is_webdav_uri
 
 _MAX_AI_NFO_SCAN = 6000
 _MAX_SNAPSHOT_BATCHES = 20
+_AI_LIBRARY_CACHE_TTL_SEC = 60.0
+_ai_library_cache: dict[str, Any] = {
+    "key": None,
+    "ts": 0.0,
+    "records": [],
+}
+
+
+def invalidate_ai_library_cache() -> None:
+    _ai_library_cache["key"] = None
+    _ai_library_cache["ts"] = 0.0
+    _ai_library_cache["records"] = []
+
+
+def get_cached_ai_library_count() -> int | None:
+    """若内存中已有近期片库扫描缓存，毫秒级返回片库数；否则返回 None（不触发磁盘扫描）。"""
+    if _ai_library_cache["key"] is not None:
+        return len(_ai_library_cache["records"])
+    return None
+
+
+def mask_secret_key(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "****"
+    return f"{s[:4]}...{s[-4:]}"
 
 _KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -335,6 +363,38 @@ def scan_library_nfo_records(
     return records
 
 
+async def async_scan_library_nfo_records(
+    *,
+    refresh: bool = False,
+    limit: int = _MAX_AI_NFO_SCAN,
+) -> list[LibraryNfoRecord]:
+    """在后台线程扫描目录 C + 目录 B 全部 NFO（带 60s 内存缓存，严禁阻塞 FastAPI 主事件循环）。"""
+    v_dir, leg_dirs = resolve_local_library_dirs()
+    cache_key = (
+        v_dir.as_posix() if v_dir is not None else "",
+        tuple(d.as_posix() for d in leg_dirs),
+        limit,
+    )
+    now = time.monotonic()
+    if (
+        not refresh
+        and _ai_library_cache["key"] == cache_key
+        and (now - float(_ai_library_cache["ts"])) < _AI_LIBRARY_CACHE_TTL_SEC
+    ):
+        return list(_ai_library_cache["records"])
+
+    records = await asyncio.to_thread(
+        scan_library_nfo_records,
+        vault_dir=v_dir,
+        legacy_dirs=leg_dirs,
+        limit=limit,
+    )
+    _ai_library_cache["key"] = cache_key
+    _ai_library_cache["ts"] = time.monotonic()
+    _ai_library_cache["records"] = records
+    return list(records)
+
+
 def is_llm_configured() -> bool:
     tc = manager.config.translate_config
     key = (tc.llm_key or "").strip()
@@ -422,28 +482,39 @@ async def test_llm_connectivity(
 
     proxy = get_effective_proxy(manager.config)
     t0 = time.perf_counter()
+    cli = LLMClient(
+        api_key=api_key or "ollama",
+        base_url=base_url,
+        proxy=proxy,
+        timeout=httpx.Timeout(15.0, read=25.0),
+        rate=(5, 1),
+    )
     try:
-        cli = LLMClient(
-            api_key=api_key or "ollama",
-            base_url=base_url,
-            proxy=proxy,
-            timeout=httpx.Timeout(15.0, read=25.0),
-            rate=(5, 1),
-        )
-        reply = await cli.ask(
+        chat = await cli.client.chat.completions.create(
             model=model,
-            system_prompt="Reply strictly with JSON: {\"ok\": true}",
-            user_prompt="ping",
+            messages=[
+                {"role": "system", "content": 'Reply strictly with JSON: {"ok": true}'},
+                {"role": "user", "content": "ping"},
+            ],
             temperature=0.0,
-            max_try=1,
+            max_tokens=32,
         )
+        reply = (chat.choices[0].message.content or "").strip() if chat.choices else ""
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         if reply:
             return True, elapsed_ms, f"模型 {model} 连接成功（耗时 {elapsed_ms} ms）"
-        return False, elapsed_ms, "连接失败：服务端无响应或密钥无效"
+        return False, elapsed_ms, f"连接异常：模型 {model} 返回空内容"
     except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        return False, elapsed_ms, f"连接失败：{exc}"
+        detail = str(exc).strip()
+        if len(detail) > 220:
+            detail = detail[:220] + "..."
+        return False, elapsed_ms, f"连接失败：{detail}"
+    finally:
+        try:
+            await cli.client.close()
+        except Exception:
+            pass
 
 
 # ==================== 模块 1：0 Token 片库质检 + AI 五合一精修 + 回滚快照 ====================

@@ -273,6 +273,18 @@ def invalidate_library_preview_cache() -> None:
     _library_cache_state["key"] = None
     _library_cache_state["ts"] = 0.0
     _library_cache_state["items"] = []
+    try:
+        from mdcx.core.ai_helpers import invalidate_ai_library_cache
+
+        invalidate_ai_library_cache()
+    except Exception:
+        pass
+
+
+def get_cached_library_preview_count() -> int | None:
+    if _library_cache_state["key"] is not None:
+        return len(_library_cache_state["items"])  # type: ignore[arg-type]
+    return None
 
 
 # ==================== Pure Helpers ====================

@@ -262,6 +262,7 @@ function SettingsComponent() {
         queryClient.invalidateQueries({ queryKey: ["storageRoots"] }),
         queryClient.invalidateQueries({ queryKey: ["vaultConfig"] }),
         queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] }),
+        queryClient.invalidateQueries({ queryKey: ["aiBrainStatus"] }),
       ]);
       setIsDirty(false);
       showSuccess("配置已保存");
@@ -277,7 +278,10 @@ function SettingsComponent() {
   const handleReset = async () => {
     try {
       const fresh = await resetConfig.mutateAsync({});
-      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() }),
+        queryClient.invalidateQueries({ queryKey: ["aiBrainStatus"] }),
+      ]);
       if (fresh && typeof fresh === "object") {
         setDraftData(fresh as Record<string, unknown>);
       }
@@ -291,7 +295,10 @@ function SettingsComponent() {
   const handleSwitchProfile = async (name: string) => {
     try {
       await switchConfigMut.mutateAsync({ query: { name } });
-      await queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() }),
+        queryClient.invalidateQueries({ queryKey: ["aiBrainStatus"] }),
+      ]);
       await configListQ.refetch();
       setIsDirty(false);
       showSuccess(`已切换至配置方案: ${name}.json`);
@@ -689,7 +696,7 @@ function SettingsComponent() {
           iconColor="text.secondary"
           title="关于 MDCx"
           subtitle="飞牛原生浅色 Bento · 版本说明与开源许可"
-          rightText="v2.13.0"
+          rightText="v2.13.1"
           onClick={() => navigate({ to: "/about" })}
           isLast
         />
@@ -762,6 +769,7 @@ function SettingsComponent() {
                 queryClient.invalidateQueries({ queryKey: ["vpnStatus"] }),
                 queryClient.invalidateQueries({ queryKey: ["vaultConfig"] }),
                 queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] }),
+                queryClient.invalidateQueries({ queryKey: ["aiBrainStatus"] }),
               ]);
             }}
           />

@@ -19,8 +19,7 @@ import {
 } from "@mui/material";
 import { useTheme as useMuiTheme } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   type ActorAliasGroupDto,
   type ActorAliasScanResponse,
@@ -38,12 +37,14 @@ import {
   apiRollbackAiSnapshot,
   apiScanActorAliases,
   apiTestAiLlm,
+  apiUpdateAiLlmConfig,
   type AuditIssueCode,
   type PolishPreviewResponse,
   type TasteMetricItem,
   type TasteRadarResponse,
   type ThemeCollectionsResponse,
 } from "@/api/aiApi";
+import { getCurrentConfigQueryKey } from "@/client/@tanstack/react-query.gen";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -169,18 +170,22 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const muiTheme = useMuiTheme();
   const isMobile = useMediaQuery(muiTheme.breakpoints.down("sm"), { noSsr: true });
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { showSuccess, showError, showInfo } = useToast();
 
   const [tab, setTab] = useState<AiBrainTab>(initialTab);
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [llmConfigOpen, setLlmConfigOpen] = useState(false);
+  const [llmUrlDraft, setLlmUrlDraft] = useState("");
+  const [llmModelDraft, setLlmModelDraft] = useState("");
+  const [llmKeyDraft, setLlmKeyDraft] = useState("");
 
   // Status & Snapshots queries
   const statusQ = useQuery({
     queryKey: ["aiBrainStatus"],
     queryFn: apiGetAiStatus,
     enabled: open,
+    refetchOnMount: "always",
   });
   const snapshotsQ = useQuery({
     queryKey: ["aiRollbackSnapshots"],
@@ -188,7 +193,18 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
     enabled: open,
   });
 
-  const testLlmMut = useMutation({ mutationFn: () => apiTestAiLlm() });
+  useEffect(() => {
+    if (statusQ.data) {
+      setLlmUrlDraft(statusQ.data.llm_url || "");
+      setLlmModelDraft(statusQ.data.llm_model || "");
+      setLlmKeyDraft("");
+    }
+  }, [statusQ.data]);
+
+  const testLlmMut = useMutation({
+    mutationFn: (body?: { llm_url?: string; llm_model?: string; llm_key?: string }) => apiTestAiLlm(body),
+  });
+  const updateLlmMut = useMutation({ mutationFn: apiUpdateAiLlmConfig });
   const rollbackMut = useMutation({
     mutationFn: (batchId: string) => apiRollbackAiSnapshot(batchId, true),
   });
@@ -255,16 +271,46 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
   };
 
   // ── Handlers ──
-  const handleTestLlm = async () => {
+  const handleTestLlm = async (useDraft = false) => {
     try {
-      const res = await testLlmMut.mutateAsync();
+      const payload = useDraft
+        ? {
+            llm_url: llmUrlDraft.trim() || undefined,
+            llm_model: llmModelDraft.trim() || undefined,
+            llm_key: llmKeyDraft.trim() || undefined,
+          }
+        : undefined;
+      const res = await testLlmMut.mutateAsync(payload);
       if (res.ok) {
-        showSuccess(`${res.message}（${res.elapsed_ms}ms）`);
+        showSuccess(res.message);
       } else {
         showError(res.message);
       }
     } catch (e) {
       showError(`测试模型失败: ${e}`);
+    }
+  };
+
+  const handleSaveLlmConfig = async () => {
+    const cleanUrl = llmUrlDraft.trim();
+    const cleanModel = llmModelDraft.trim();
+    if (!cleanUrl || !cleanModel) {
+      showError("请填写 LLM API Host 与模型 ID");
+      return;
+    }
+    try {
+      const updated = await updateLlmMut.mutateAsync({
+        llm_url: cleanUrl,
+        llm_model: cleanModel,
+        llm_key: llmKeyDraft.trim() || undefined,
+      });
+      queryClient.setQueryData(["aiBrainStatus"], updated);
+      queryClient.invalidateQueries({ queryKey: getCurrentConfigQueryKey() });
+      setLlmKeyDraft("");
+      setLlmConfigOpen(false);
+      showSuccess(`已保存 LLM 配置（${updated.llm_model}），与翻译 LLM 自动同步生效`);
+    } catch (e) {
+      showError(`保存 LLM 配置失败: ${e}`);
     }
   };
 
@@ -284,6 +330,7 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
       const res = await auditMut.mutateAsync();
       setAuditData(res);
       setSelectedAuditPaths(new Set(res.items.slice(0, 5).map((x) => x.nfo_path)));
+      queryClient.invalidateQueries({ queryKey: ["aiBrainStatus"] });
       if (res.problem_count === 0) {
         showSuccess(`全库 ${res.total_scanned} 部作品 NFO 质量均健康！`);
       } else {
@@ -519,22 +566,47 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
           }}
         >
           <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.75, minWidth: 0 }}>
-            <Chip
-              size="small"
-              label={
-                llmConfigured
-                  ? `LLM 已接入 · ${statusQ.data?.llm_model || "已配置"}`
-                  : "未配 LLM（0-Token 扫描仍可用）"
-              }
-              sx={{
-                height: 24,
-                fontSize: "0.7rem",
-                fontWeight: 700,
-                bgcolor: llmConfigured ? "rgba(5, 150, 105, 0.12)" : "rgba(217, 119, 6, 0.14)",
-                color: llmConfigured ? tokens.ok : tokens.warn,
-              }}
-            />
-            {statusQ.data && (
+            {statusQ.isPending ? (
+              <Chip
+                size="small"
+                icon={<CircularProgress size={11} color="inherit" />}
+                label="读取模型状态..."
+                sx={{ height: 24, fontSize: "0.7rem", fontWeight: 600, bgcolor: tokens.surfaceSubtle }}
+              />
+            ) : statusQ.isError ? (
+              <Chip
+                size="small"
+                label="状态获取失败（点击重试）"
+                onClick={() => statusQ.refetch()}
+                sx={{
+                  height: 24,
+                  fontSize: "0.7rem",
+                  fontWeight: 700,
+                  bgcolor: "rgba(225, 29, 72, 0.12)",
+                  color: tokens.err,
+                  cursor: "pointer",
+                }}
+              />
+            ) : (
+              <Chip
+                size="small"
+                label={
+                  llmConfigured
+                    ? `LLM 已接入 · ${statusQ.data?.llm_model || "已配置"}`
+                    : "未配 LLM（0-Token 扫描仍可用）"
+                }
+                onClick={() => setLlmConfigOpen((v) => !v)}
+                sx={{
+                  height: 24,
+                  fontSize: "0.7rem",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  bgcolor: llmConfigured ? "rgba(5, 150, 105, 0.12)" : "rgba(217, 119, 6, 0.14)",
+                  color: llmConfigured ? tokens.ok : tokens.warn,
+                }}
+              />
+            )}
+            {statusQ.data && statusQ.data.total_library_nfos >= 0 && (
               <Typography variant="caption" className="mono" color="text.secondary">
                 片库 {statusQ.data.total_library_nfos} 部
               </Typography>
@@ -546,19 +618,24 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
               size="small"
               variant="outlined"
               disabled={testLlmMut.isPending}
-              onClick={handleTestLlm}
+              onClick={() => handleTestLlm(false)}
               sx={{ borderRadius: 999, fontSize: "0.72rem", py: 0.25 }}
             >
               {testLlmMut.isPending ? "测试中..." : "测试模型"}
             </Button>
             <Button
               size="small"
-              variant="outlined"
+              variant={llmConfigOpen ? "contained" : "outlined"}
               onClick={() => {
-                onClose();
-                navigate({ to: "/settings" });
+                setLlmConfigOpen((v) => !v);
+                setSnapshotsOpen(false);
               }}
-              sx={{ borderRadius: 999, fontSize: "0.72rem", py: 0.25 }}
+              sx={{
+                borderRadius: 999,
+                fontSize: "0.72rem",
+                py: 0.25,
+                ...(llmConfigOpen ? { color: "#ffffff", "&:hover": { color: "#ffffff" } } : {}),
+              }}
             >
               配置 LLM
             </Button>
@@ -566,7 +643,10 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
               size="small"
               variant={snapshotsOpen ? "contained" : "outlined"}
               startIcon={<HistoryIcon sx={{ fontSize: 13 }} />}
-              onClick={() => setSnapshotsOpen((v) => !v)}
+              onClick={() => {
+                setSnapshotsOpen((v) => !v);
+                setLlmConfigOpen(false);
+              }}
               sx={{
                 borderRadius: 999,
                 fontSize: "0.72rem",
@@ -578,6 +658,123 @@ export function AiCurationDialog({ open, onClose, initialTab = "polish", onInspe
             </Button>
           </Box>
         </Box>
+
+        {/* Collapsible Inline LLM Quick-Config Panel */}
+        <Collapse in={llmConfigOpen}>
+          <Box
+            sx={{
+              p: 1.5,
+              borderRadius: "16px",
+              bgcolor: tokens.surface,
+              border: `1px solid ${tokens.accent}`,
+              display: "flex",
+              flexDirection: "column",
+              gap: 1.15,
+            }}
+          >
+            <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 0.75 }}>
+              <Typography variant="caption" sx={{ fontWeight: 800 }}>
+                AI 模型快捷配置（与「设置 → 翻译 LLM」自动共用）
+              </Typography>
+              {statusQ.data?.llm_key_set && (
+                <Chip
+                  size="small"
+                  label={`已存 Key: ${statusQ.data.llm_key_masked || "****"}`}
+                  sx={{ height: 20, fontSize: "0.64rem", bgcolor: "rgba(5,150,105,0.12)", color: tokens.ok, fontWeight: 700 }}
+                />
+              )}
+            </Box>
+
+            {/* 1-Click Presets */}
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.55 }}>
+              {(
+                [
+                  { label: "DeepSeek V3", url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+                  { label: "DeepSeek R1", url: "https://api.deepseek.com/v1", model: "deepseek-reasoner" },
+                  {
+                    label: "Gemini 兼容",
+                    url: "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    model: "gemini-2.5-flash",
+                  },
+                  { label: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+                  { label: "本机 Ollama", url: "http://host.docker.internal:11434/v1", model: "qwen2.5:7b" },
+                ] as const
+              ).map((preset) => (
+                <Chip
+                  key={preset.label}
+                  size="small"
+                  label={preset.label}
+                  onClick={() => {
+                    setLlmUrlDraft(preset.url);
+                    setLlmModelDraft(preset.model);
+                  }}
+                  sx={{
+                    height: 23,
+                    fontSize: "0.67rem",
+                    fontWeight: 600,
+                    bgcolor: tokens.surfaceSubtle,
+                    "&:hover": { bgcolor: tokens.active, color: tokens.accent },
+                  }}
+                />
+              ))}
+            </Box>
+
+            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1.35fr 1fr 1.15fr" }, gap: 1 }}>
+              <TextField
+                size="small"
+                label="LLM API Host"
+                placeholder="https://api.deepseek.com/v1"
+                value={llmUrlDraft}
+                onChange={(e) => setLlmUrlDraft(e.target.value)}
+                slotProps={{ input: { className: "mono" } }}
+              />
+              <TextField
+                size="small"
+                label="模型 ID"
+                placeholder="deepseek-chat / gpt-4o-mini"
+                value={llmModelDraft}
+                onChange={(e) => setLlmModelDraft(e.target.value)}
+                slotProps={{ input: { className: "mono" } }}
+              />
+              <TextField
+                size="small"
+                type="password"
+                label="LLM API Key"
+                placeholder={statusQ.data?.llm_key_set ? "留空保持当前已保存密钥" : "sk-...（本机 Ollama 可留空）"}
+                value={llmKeyDraft}
+                onChange={(e) => setLlmKeyDraft(e.target.value)}
+                slotProps={{ input: { className: "mono" } }}
+              />
+            </Box>
+
+            <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 0.75 }}>
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={testLlmMut.isPending}
+                onClick={() => handleTestLlm(true)}
+                sx={{ borderRadius: 999, fontSize: "0.72rem" }}
+              >
+                {testLlmMut.isPending ? "测通中..." : "测试当前填写"}
+              </Button>
+              <Button
+                size="small"
+                variant="contained"
+                disabled={updateLlmMut.isPending}
+                onClick={handleSaveLlmConfig}
+                sx={{
+                  borderRadius: 999,
+                  fontSize: "0.72rem",
+                  fontWeight: 700,
+                  color: "#ffffff",
+                  "&:hover": { color: "#ffffff" },
+                }}
+              >
+                {updateLlmMut.isPending ? "保存中..." : "保存并立即生效"}
+              </Button>
+            </Box>
+          </Box>
+        </Collapse>
 
         {/* Collapsible Rollback Snapshots Drawer */}
         <Collapse in={snapshotsOpen}>

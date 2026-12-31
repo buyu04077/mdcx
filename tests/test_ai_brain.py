@@ -48,11 +48,13 @@ def ai_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ),
     )
 
+    ai_helpers.invalidate_ai_library_cache()
     app = create_app()
     client = TestClient(app, headers={API_KEY_HEADER: API_KEY})
     try:
         yield client, tmp_path, vault_dir, legacy_dir
     finally:
+        ai_helpers.invalidate_ai_library_cache()
         manager.config = orig_cfg
 
 
@@ -424,6 +426,55 @@ def test_ai_theme_collections_and_emby_taste_radar(ai_env, monkeypatch: pytest.M
     # 未看遗珠第一名必须是高度契合的 SSIS-203（不是 IPX-501）
     assert tr["unwatched_gems"][0]["number"] == "SSIS-203"
     assert "必看" in tr["unwatched_gems"][0]["match_reason"]
+
+
+def test_ai_status_instant_without_disk_scan_and_inline_llm_update(ai_env, monkeypatch: pytest.MonkeyPatch):
+    client, _tmp, _vault, _legacy = ai_env
+
+    # 1) 验证 GET /status 绝不触发同步扫盘，直接返回当前 LLM 配置与脱敏 Key
+    def _boom_scan(*_a, **_kw):
+        raise AssertionError("GET /studio/ai/status 不应触发磁盘遍历")
+
+    monkeypatch.setattr(ai_helpers, "scan_library_nfo_records", _boom_scan)
+    r_st = client.get("/api/v1/studio/ai/status")
+    assert r_st.status_code == 200, r_st.text
+    st = r_st.json()
+    assert st["llm_configured"] is True
+    assert st["llm_model"] == "deepseek-chat"
+    assert st["llm_key_set"] is True
+    assert st["llm_key_masked"] == "sk-t...-key"
+    assert st["total_library_nfos"] == -1  # 冷缓存未扫描，绝不阻塞
+
+    # 2) 验证弹窗快捷更新接口 PUT /llm-config：修改 Host/Model 且留空 Key 时保留原 Key
+    r_upd = client.put(
+        "/api/v1/studio/ai/llm-config",
+        json={
+            "llm_url": "https://api.deepseek.com/",
+            "llm_model": "deepseek-reasoner",
+        },
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    upd = r_upd.json()
+    assert upd["llm_configured"] is True
+    assert upd["llm_model"] == "deepseek-reasoner"
+    assert upd["llm_url"] == "https://api.deepseek.com/"
+    assert upd["llm_key_set"] is True
+    assert manager.config.translate_config.llm_key == "sk-test-fake-key"
+
+    # 3) 验证显式清空 Key 用于局域网 Ollama
+    r_ollama = client.put(
+        "/api/v1/studio/ai/llm-config",
+        json={
+            "llm_url": "http://127.0.0.1:11434/v1",
+            "llm_model": "qwen2.5:7b",
+            "clear_key": True,
+        },
+    )
+    assert r_ollama.status_code == 200, r_ollama.text
+    ol = r_ollama.json()
+    assert ol["llm_configured"] is True
+    assert ol["llm_key_set"] is False
+
 
 
 
