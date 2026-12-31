@@ -11,9 +11,14 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useRef, useState } from "react";
+import {
+  type AiSearchItemDto,
+  type AiSemanticSearchResponse,
+  apiAiSemanticSearch,
+} from "@/api/aiApi";
 import {
   apiFetchLocalImageUrl,
   apiGetUnifiedLibraryPreview,
@@ -21,6 +26,7 @@ import {
 } from "@/api/studioApi";
 import {
   ChevronRightIcon,
+  CloseIcon,
   EyeIcon,
   EyeOffIcon,
   FolderIcon,
@@ -29,6 +35,7 @@ import {
   SparklesIcon,
 } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
+import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
 import { type ScrapeQueueItem, useScrapeStore } from "@/store/scrapeStore";
 
@@ -253,11 +260,39 @@ const LibraryCard = memo(function LibraryCard({
   );
 });
 
+function aiItemToQueueItem(v: AiSearchItemDto): ScrapeQueueItem {
+  return {
+    id: `ai-lib-${v.nfo_path}`,
+    code: v.number,
+    title: v.title || v.number,
+    originalTitle: v.originaltitle || "",
+    actor: v.actor || "—",
+    release: v.release || "—",
+    website: v.source === "vault" ? "VAULT" : "LOCAL",
+    status: "done",
+    definition: v.has_sub ? "中字" : v.source === "vault" ? "VAULT" : "LOCAL",
+    runtime: "—",
+    studio: v.studio || "—",
+    series: v.series || "—",
+    filePath: v.nfo_path,
+    outputPath: v.folder_path,
+    posterPath: v.poster_path,
+    thumbPath: v.thumb_path,
+    posterUrl: "",
+    thumbUrl: "",
+    posterSize: "",
+    outline: v.outline || "",
+    tags: v.tag ? v.tag.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [],
+    timestamp: v.release || "",
+  };
+}
+
 function LibraryPage() {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { showError } = useToast();
   const privacyNonce = useScrapeStore((s) => s.privacyNonce);
 
   const [filter, setFilter] = useState<LibFilter>("all");
@@ -265,6 +300,11 @@ function LibraryPage() {
   const deferredSearch = useDeferredValue(searchInput);
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // AI 大白话语义搜片模式
+  const [aiSearchMode, setAiSearchMode] = useState(false);
+  const [aiSearchRes, setAiSearchRes] = useState<AiSemanticSearchResponse | null>(null);
+  const aiSearchMut = useMutation({ mutationFn: apiAiSemanticSearch });
 
   // 缩略图隐私锁：默认关闭（零图请求），联动全局 privacyNonce（按 H 或隐私锁一键复锁）
   const [unlockedAtNonce, setUnlockedAtNonce] = useState<number | null>(null);
@@ -275,10 +315,10 @@ function LibraryPage() {
   const [vaultOpen, setVaultOpen] = useState(false);
 
   const libraryQ = useQuery({
-    queryKey: ["unifiedLibraryPreview", deferredSearch, filter, limit, refreshTick],
+    queryKey: ["unifiedLibraryPreview", aiSearchMode ? "" : deferredSearch, filter, limit, refreshTick],
     queryFn: () =>
       apiGetUnifiedLibraryPreview({
-        q: deferredSearch,
+        q: aiSearchMode ? "" : deferredSearch,
         status: filter,
         offset: 0,
         limit,
@@ -294,8 +334,24 @@ function LibraryPage() {
     setRefreshTick((t) => t + 1);
   };
 
+  const handleRunAiSearch = async () => {
+    const q = searchInput.trim();
+    if (!q) return;
+    try {
+      const res = await aiSearchMut.mutateAsync({ query: q, limit: 25, use_ai: true });
+      setAiSearchRes(res);
+    } catch (e) {
+      showError(`AI 搜片失败: ${e}`);
+    }
+  };
+
   const handleOpenItem = (it: LibraryPreviewItem) => {
     setSelectedItem(toQueueItem(it));
+    setDrawerOpen(true);
+  };
+
+  const handleOpenAiItem = (it: AiSearchItemDto) => {
+    setSelectedItem(aiItemToQueueItem(it));
     setDrawerOpen(true);
   };
 
@@ -342,27 +398,88 @@ function LibraryPage() {
           </Box>
         </Box>
 
-        {/* Search + Privacy Thumb Toggle + Refresh */}
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+        {/* Search + AI Search Toggle + Privacy Thumb Toggle + Refresh */}
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.65 }}>
           <TextField
             size="small"
             fullWidth
-            placeholder="搜索番号、标题、演员、系列..."
+            placeholder={
+              aiSearchMode
+                ? "大白话搜片：如「类似 SSIS-001 的中字剧情」或「2024 悬疑」"
+                : "搜索番号、标题、演员、系列..."
+            }
             value={searchInput}
             onChange={(e) => {
               setSearchInput(e.target.value);
-              setLimit(PAGE_SIZE);
+              if (!aiSearchMode) setLimit(PAGE_SIZE);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && aiSearchMode) {
+                handleRunAiSearch();
+              }
             }}
             slotProps={{
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
-                    <SearchIcon sx={{ fontSize: 15, color: "text.disabled" }} />
+                    {aiSearchMode ? (
+                      <SparklesIcon sx={{ fontSize: 15, color: tokens.accent }} />
+                    ) : (
+                      <SearchIcon sx={{ fontSize: 15, color: "text.disabled" }} />
+                    )}
                   </InputAdornment>
                 ),
               },
             }}
           />
+          {aiSearchMode ? (
+            <Button
+              size="small"
+              variant="contained"
+              disabled={!searchInput.trim() || aiSearchMut.isPending}
+              onClick={handleRunAiSearch}
+              sx={{
+                borderRadius: "10px",
+                px: 1.5,
+                py: 0.85,
+                minWidth: 62,
+                fontSize: "0.74rem",
+                fontWeight: 700,
+                flexShrink: 0,
+                color: "#ffffff",
+                "&:hover": { color: "#ffffff" },
+              }}
+            >
+              {aiSearchMut.isPending ? <CircularProgress size={14} color="inherit" /> : "AI 搜"}
+            </Button>
+          ) : null}
+          <Tooltip title={aiSearchMode ? "切换回普通搜索" : "开启 AI 大白话语义搜片"}>
+            <Button
+              size="small"
+              variant={aiSearchMode ? "outlined" : "outlined"}
+              onClick={() => {
+                setAiSearchMode((prev) => {
+                  const next = !prev;
+                  if (!next) setAiSearchRes(null);
+                  return next;
+                });
+              }}
+              sx={{
+                borderRadius: "10px",
+                px: 1.1,
+                py: 0.78,
+                minWidth: "auto",
+                flexShrink: 0,
+                fontSize: "0.72rem",
+                fontWeight: 700,
+                borderColor: aiSearchMode ? tokens.accent : tokens.border,
+                bgcolor: aiSearchMode ? tokens.active : tokens.surfaceSubtle,
+                color: aiSearchMode ? tokens.accent : "text.secondary",
+              }}
+            >
+              {aiSearchMode ? <CloseIcon sx={{ fontSize: 15 }} /> : "AI"}
+            </Button>
+          </Tooltip>
           <Tooltip title={showThumbs ? "点击重新隐藏缩略图" : "解锁本地封面缩略图预览"}>
             <IconButton
               size="small"
@@ -395,45 +512,162 @@ function LibraryPage() {
           </Tooltip>
         </Box>
 
-        {/* Clean Wrapping Filter Chips */}
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.6 }}>
-          {(
-            [
-              { id: "all" as const, label: `全部 (${data?.total ?? 0})` },
-              { id: "linked" as const, label: `已绑视频 (${data?.linked_count ?? 0})` },
-              { id: "metadata_only" as const, label: `纯资料 (${data?.metadata_only_count ?? 0})` },
-              { id: "legacy" as const, label: `整理库 (${data?.legacy_count ?? 0})` },
-              ...((data?.broken_count ?? 0) > 0
-                ? [{ id: "broken" as const, label: `断链 (${data?.broken_count ?? 0})` }]
-                : []),
-            ] as const
-          ).map((f) => {
-            const active = filter === f.id;
-            return (
+        {/* AI Search Helper Strip OR Standard Filter Chips */}
+        {aiSearchMode ? (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 0.65 }}>
+            <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.55 }}>
               <Chip
-                key={f.id}
                 size="small"
-                label={f.label}
-                onClick={() => {
-                  setFilter(f.id);
-                  setLimit(PAGE_SIZE);
-                }}
-                sx={{
-                  height: 25,
-                  fontSize: "0.7rem",
-                  fontWeight: active ? 700 : 500,
-                  bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
-                  color: active ? "#ffffff" : "text.secondary",
-                  "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
-                }}
+                icon={<SparklesIcon sx={{ fontSize: 12 }} />}
+                label="AI 语义搜片已开启"
+                sx={{ height: 23, fontSize: "0.68rem", fontWeight: 700, bgcolor: tokens.active, color: tokens.accent }}
               />
-            );
-          })}
-        </Box>
+              {aiSearchRes?.expanded_keywords.map((kw) => (
+                <Chip
+                  key={kw}
+                  size="small"
+                  label={kw}
+                  sx={{ height: 22, fontSize: "0.66rem", bgcolor: tokens.surfaceSubtle }}
+                />
+              ))}
+            </Box>
+            {aiSearchRes?.note && (
+              <Typography variant="caption" color="text.secondary">
+                {aiSearchRes.note}
+              </Typography>
+            )}
+          </Box>
+        ) : (
+          <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.6 }}>
+            {(
+              [
+                { id: "all" as const, label: `全部 (${data?.total ?? 0})` },
+                { id: "linked" as const, label: `已绑视频 (${data?.linked_count ?? 0})` },
+                { id: "metadata_only" as const, label: `纯资料 (${data?.metadata_only_count ?? 0})` },
+                { id: "legacy" as const, label: `整理库 (${data?.legacy_count ?? 0})` },
+                ...((data?.broken_count ?? 0) > 0
+                  ? [{ id: "broken" as const, label: `断链 (${data?.broken_count ?? 0})` }]
+                  : []),
+              ] as const
+            ).map((f) => {
+              const active = filter === f.id;
+              return (
+                <Chip
+                  key={f.id}
+                  size="small"
+                  label={f.label}
+                  onClick={() => {
+                    setFilter(f.id);
+                    setLimit(PAGE_SIZE);
+                  }}
+                  sx={{
+                    height: 25,
+                    fontSize: "0.7rem",
+                    fontWeight: active ? 700 : 500,
+                    bgcolor: active ? tokens.accent : tokens.surfaceSubtle,
+                    color: active ? "#ffffff" : "text.secondary",
+                    "&:hover": { bgcolor: active ? tokens.accent : tokens.hover },
+                  }}
+                />
+              );
+            })}
+          </Box>
+        )}
       </Paper>
 
-      {/* Library Cards List */}
-      {libraryQ.isLoading && items.length === 0 ? (
+      {/* AI Semantic Search Results OR Standard Library Cards List */}
+      {aiSearchMode ? (
+        aiSearchMut.isPending ? (
+          <Box sx={{ py: 7, display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+            <CircularProgress size={24} />
+            <Typography variant="caption" color="text.secondary">
+              正在理解语义并在片库中检索匹配作品...
+            </Typography>
+          </Box>
+        ) : !aiSearchRes ? (
+          <Alert severity="info" sx={{ borderRadius: "16px" }}>
+            输入大白话后按回车或点击「AI 搜」：支持直接说年份、是否中字、题材氛围，甚至「类似 SSIS-001 的作品」。
+          </Alert>
+        ) : aiSearchRes.items.length === 0 ? (
+          <Alert severity="warning" sx={{ borderRadius: "16px" }}>
+            没有在本地片库里找到与「{aiSearchRes.query}」高契合的作品，可以换几个更宽泛的描述词再试。
+          </Alert>
+        ) : (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 0.9 }}>
+            {aiSearchRes.items.map((it) => {
+              const imgPath = it.poster_path || it.thumb_path;
+              return (
+                <Box
+                  key={it.nfo_path}
+                  onClick={() => handleOpenAiItem(it)}
+                  sx={{
+                    p: 1.5,
+                    borderRadius: "16px",
+                    bgcolor: tokens.surface,
+                    border: `1px solid ${tokens.border}`,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 1.25,
+                    "&:hover": { borderColor: tokens.accent },
+                  }}
+                >
+                  {showThumbs && imgPath && <LazyThumb path={imgPath} alt={it.number} />}
+                  <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 0.4 }}>
+                    <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.6 }}>
+                      <Typography variant="subtitle2" className="mono" sx={{ fontWeight: 800 }}>
+                        {it.number}
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label={`匹配 ${Math.round(it.match_score)}%`}
+                        sx={{
+                          height: 19,
+                          fontSize: "0.62rem",
+                          fontWeight: 700,
+                          bgcolor: "rgba(5, 150, 105, 0.12)",
+                          color: tokens.ok,
+                        }}
+                      />
+                      {it.has_sub && (
+                        <Chip
+                          size="small"
+                          label="中字"
+                          sx={{ height: 19, fontSize: "0.62rem", fontWeight: 700, bgcolor: "rgba(217, 119, 6, 0.14)", color: tokens.warn }}
+                        />
+                      )}
+                      {it.series && (
+                        <Chip size="small" label={it.series} sx={{ height: 19, fontSize: "0.62rem", bgcolor: tokens.surfaceSubtle }} />
+                      )}
+                    </Box>
+                    <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.38 }}>
+                      {it.title}
+                    </Typography>
+                    {it.match_reason && (
+                      <Typography variant="caption" sx={{ color: tokens.accent, fontWeight: 500 }}>
+                        {it.match_reason}
+                      </Typography>
+                    )}
+                    <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 0.85 }}>
+                      {it.actor && (
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 220 }}>
+                          {it.actor}
+                        </Typography>
+                      )}
+                      {it.release && (
+                        <Typography variant="caption" className="mono" color="text.disabled">
+                          {it.release}
+                        </Typography>
+                      )}
+                    </Box>
+                  </Box>
+                  <ChevronRightIcon sx={{ fontSize: 16, color: "text.disabled", flexShrink: 0 }} />
+                </Box>
+              );
+            })}
+          </Box>
+        )
+      ) : libraryQ.isLoading && items.length === 0 ? (
         <Box sx={{ py: 7, display: "flex", justifyContent: "center" }}>
           <CircularProgress size={24} />
         </Box>
@@ -463,7 +697,12 @@ function LibraryPage() {
       {/* Lazy Drawers & Modals */}
       {drawerOpen && (
         <Suspense fallback={null}>
-          <InspectorDrawer item={selectedItem} open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+          <InspectorDrawer
+            item={selectedItem}
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            onSelectItem={(next) => setSelectedItem(next)}
+          />
         </Suspense>
       )}
 

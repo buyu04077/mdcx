@@ -12,12 +12,21 @@ import {
   Typography,
 } from "@mui/material";
 import { useTheme as useMuiTheme } from "@mui/material/styles";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import {
+  type AiSearchItemDto,
+  type AiSimilarResponse,
+  apiAiFindSimilarWorks,
+  apiApplyAiPolish,
+  apiPreviewAiPolish,
+  type PolishDiffItemDto,
+} from "@/api/aiApi";
 import { apiFetchLocalImageUrl, apiReadNfo, apiSaveNfo, apiScrapeSingle, type NfoData } from "@/api/studioApi";
 import { MultiSourcePickerPanel } from "@/components/MultiSourcePicker";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -26,6 +35,7 @@ import {
   EyeIcon,
   EyeOffIcon,
   RefreshIcon,
+  SparklesIcon,
   TerminalIcon,
 } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
@@ -37,11 +47,39 @@ interface InspectorDrawerProps {
   item: ScrapeQueueItem | null;
   open: boolean;
   onClose: () => void;
+  onSelectItem?: (item: ScrapeQueueItem) => void;
 }
 
-type DrawerTab = "meta" | "nfo" | "multisource" | "rescrape";
+type DrawerTab = "meta" | "nfo" | "similar" | "multisource" | "rescrape";
 
-export function InspectorDrawer({ item, open, onClose }: InspectorDrawerProps) {
+function similarToQueueItem(it: AiSearchItemDto): ScrapeQueueItem {
+  return {
+    id: `sim-${it.nfo_path}`,
+    code: it.number,
+    title: it.title || it.number,
+    originalTitle: it.originaltitle || "",
+    actor: it.actor || "—",
+    release: it.release || "—",
+    website: it.source === "vault" ? "VAULT" : "LOCAL",
+    status: "done",
+    definition: it.has_sub ? "中字" : it.source === "vault" ? "VAULT" : "LOCAL",
+    runtime: "—",
+    studio: it.studio || "—",
+    series: it.series || "—",
+    filePath: it.nfo_path,
+    outputPath: it.folder_path,
+    posterPath: it.poster_path,
+    thumbPath: it.thumb_path,
+    posterUrl: "",
+    thumbUrl: "",
+    posterSize: "",
+    outline: it.outline || "",
+    tags: it.tag ? it.tag.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [],
+    timestamp: it.release || "",
+  };
+}
+
+export function InspectorDrawer({ item, open, onClose, onSelectItem }: InspectorDrawerProps) {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const privacyNonce = useScrapeStore((s) => s.privacyNonce);
@@ -64,16 +102,32 @@ export function InspectorDrawer({ item, open, onClose }: InspectorDrawerProps) {
         },
       }}
     >
-      {item && <InspectorBody key={`${item.id}-${open}-${privacyNonce}`} item={item} onClose={onClose} />}
+      {item && (
+        <InspectorBody
+          key={`${item.id}-${open}-${privacyNonce}`}
+          item={item}
+          onClose={onClose}
+          onSelectItem={onSelectItem}
+        />
+      )}
     </Drawer>
   );
 }
 
-function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () => void }) {
+function InspectorBody({
+  item,
+  onClose,
+  onSelectItem,
+}: {
+  item: ScrapeQueueItem;
+  onClose: () => void;
+  onSelectItem?: (item: ScrapeQueueItem) => void;
+}) {
   const { resolvedMode } = useTheme();
   const tokens = OBSIDIAN_TOKENS[resolvedMode];
   const muiTheme = useMuiTheme();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { showSuccess, showError, showInfo } = useToast();
 
   const [tab, setTab] = useState<DrawerTab>("meta");
@@ -88,6 +142,11 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
   const [nfoDraft, setNfoDraft] = useState<NfoData | null>(null);
   const [nfoLoading, setNfoLoading] = useState(false);
   const [nfoError, setNfoError] = useState<string | null>(null);
+  const [aiPolishDiff, setAiPolishDiff] = useState<PolishDiffItemDto | null>(null);
+
+  // Similar works state
+  const [similarData, setSimilarData] = useState<AiSimilarResponse | null>(null);
+  const [similarLoading, setSimilarLoading] = useState(false);
 
   // Single rescrape state
   const [rescrapeNumber, setRescrapeNumber] = useState(item.code);
@@ -95,6 +154,8 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
 
   const saveNfoMut = useMutation({ mutationFn: apiSaveNfo });
   const rescrapeMut = useMutation({ mutationFn: apiScrapeSingle });
+  const aiPolishPreviewMut = useMutation({ mutationFn: apiPreviewAiPolish });
+  const aiPolishApplyMut = useMutation({ mutationFn: apiApplyAiPolish });
 
   const previewVisible = showPreview || peeking;
   const localImgPath = item.thumbPath || item.posterPath;
@@ -159,10 +220,79 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
     }
   };
 
+  const loadSimilar = async () => {
+    setSimilarLoading(true);
+    try {
+      const res = await apiAiFindSimilarWorks({
+        nfo_path: item.filePath?.toLowerCase().endsWith(".nfo") ? item.filePath : "",
+        number: item.code,
+        limit: 10,
+      });
+      setSimilarData(res);
+    } catch (e) {
+      showError(`查找相似作品失败: ${e}`);
+    } finally {
+      setSimilarLoading(false);
+    }
+  };
+
   const handleTabChange = (nextTab: DrawerTab) => {
     setTab(nextTab);
     if (nextTab === "nfo" && !nfoDraft && !nfoLoading) {
       loadNfo();
+    }
+    if (nextTab === "similar" && !similarData && !similarLoading) {
+      loadSimilar();
+    }
+  };
+
+  const handleAiPolishSingle = async () => {
+    if (!nfoDraft?.nfo_path) return;
+    try {
+      const res = await aiPolishPreviewMut.mutateAsync({
+        nfo_paths: [nfoDraft.nfo_path],
+        title_style: "concise",
+        tag_mode: "standardize",
+      });
+      if (res.warning) {
+        showError(res.warning);
+        return;
+      }
+      const first = res.items[0];
+      if (!first || !first.ok) {
+        showError(first?.error || "AI 精修未能返回有效结果");
+        return;
+      }
+      setAiPolishDiff(first);
+      showSuccess("已生成本片 AI 精修提案，确认后可一键写盘并建回滚快照");
+    } catch (e) {
+      showError(`AI 精修失败: ${e}`);
+    }
+  };
+
+  const handleApplyAiPolishSingle = async () => {
+    if (!aiPolishDiff) return;
+    try {
+      const res = await aiPolishApplyMut.mutateAsync({
+        items: [
+          {
+            nfo_path: aiPolishDiff.nfo_path,
+            title: aiPolishDiff.after.title,
+            outline: aiPolishDiff.after.outline,
+            tag: aiPolishDiff.after.tag,
+            series: aiPolishDiff.after.series,
+            tagline: aiPolishDiff.after.tagline,
+          },
+        ],
+        refresh_emby: true,
+      });
+      showSuccess(res.message);
+      setAiPolishDiff(null);
+      queryClient.invalidateQueries({ queryKey: ["unifiedLibraryPreview"] });
+      queryClient.invalidateQueries({ queryKey: ["aiRollbackSnapshots"] });
+      loadNfo();
+    } catch (e) {
+      showError(`写入 AI 精修失败: ${e}`);
     }
   };
 
@@ -258,8 +388,9 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
             [
               { id: "meta", label: "元数据" },
               { id: "nfo", label: "编辑 NFO" },
+              { id: "similar", label: "相似" },
               { id: "multisource", label: "多源挑片" },
-              { id: "rescrape", label: "单条重刮" },
+              { id: "rescrape", label: "重刮" },
             ] as const
           ).map((t) => {
             const active = tab === t.id;
@@ -430,20 +561,26 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
             )}
 
             {/* Quick Actions */}
-            <Box sx={{ display: "flex", gap: 1 }}>
+            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 0.9 }}>
               <Button
                 variant="outlined"
                 size="small"
-                fullWidth
-                startIcon={<EditIcon sx={{ fontSize: 14 }} />}
+                startIcon={<SparklesIcon sx={{ fontSize: 14 }} />}
                 onClick={() => handleTabChange("nfo")}
               >
-                编辑 NFO
+                编辑 / AI 精修
               </Button>
               <Button
                 variant="outlined"
                 size="small"
-                fullWidth
+                startIcon={<SparklesIcon sx={{ fontSize: 14 }} />}
+                onClick={() => handleTabChange("similar")}
+              >
+                找库内相似
+              </Button>
+              <Button
+                variant="outlined"
+                size="small"
                 startIcon={<CopyIcon sx={{ fontSize: 14 }} />}
                 onClick={() => handleCopy(item.code, "番号")}
               >
@@ -452,7 +589,6 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
               <Button
                 variant="outlined"
                 size="small"
-                fullWidth
                 startIcon={<TerminalIcon sx={{ fontSize: 14 }} />}
                 onClick={() => {
                   onClose();
@@ -614,6 +750,155 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
             )}
             {nfoDraft && (
               <>
+                <Box
+                  sx={{
+                    p: 1.25,
+                    borderRadius: "14px",
+                    bgcolor: tokens.surfaceSubtle,
+                    border: `1px solid ${tokens.border}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 1,
+                  }}
+                >
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700, display: "block" }}>
+                      AI 一键精修本片
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                      润色中文标题/简介 + 清洗标准标签（预览确认后落盘并自动建快照）
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    startIcon={
+                      aiPolishPreviewMut.isPending ? (
+                        <CircularProgress size={13} color="inherit" />
+                      ) : (
+                        <SparklesIcon sx={{ fontSize: 13 }} />
+                      )
+                    }
+                    disabled={aiPolishPreviewMut.isPending}
+                    onClick={handleAiPolishSingle}
+                    sx={{
+                      borderRadius: 999,
+                      flexShrink: 0,
+                      fontSize: "0.72rem",
+                      fontWeight: 700,
+                      color: "#ffffff",
+                      "&:hover": { color: "#ffffff" },
+                    }}
+                  >
+                    {aiPolishPreviewMut.isPending ? "精修中..." : "AI 精修"}
+                  </Button>
+                </Box>
+
+                {aiPolishDiff && (
+                  <Box
+                    sx={{
+                      p: 1.35,
+                      borderRadius: "14px",
+                      bgcolor: tokens.surface,
+                      border: `1px solid ${tokens.accent}`,
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 0.9,
+                    }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 800, color: tokens.accent }}>
+                      AI 精修建议预览（共改动 {aiPolishDiff.changed_fields.length} 项）
+                    </Typography>
+                    {(["title", "tagline", "series", "tag", "outline"] as const)
+                      .filter((k) => aiPolishDiff.changed_fields.includes(k))
+                      .map((k) => (
+                        <Box key={k} sx={{ display: "flex", flexDirection: "column", gap: 0.35 }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                            {k === "title"
+                              ? "标题"
+                              : k === "tagline"
+                                ? "一句话短评"
+                                : k === "series"
+                                  ? "系列"
+                                  : k === "tag"
+                                    ? "标签"
+                                    : "简介"}
+                          </Typography>
+                          {aiPolishDiff.before[k] && (
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                px: 0.85,
+                                py: 0.4,
+                                borderRadius: "6px",
+                                bgcolor: "rgba(225, 29, 72, 0.08)",
+                                color: "text.secondary",
+                                wordBreak: "break-word",
+                              }}
+                            >
+                              改前：{aiPolishDiff.before[k]}
+                            </Typography>
+                          )}
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              px: 0.85,
+                              py: 0.4,
+                              borderRadius: "6px",
+                              bgcolor: "rgba(5, 150, 105, 0.1)",
+                              color: "text.primary",
+                              fontWeight: 600,
+                              wordBreak: "break-word",
+                            }}
+                          >
+                            改后：{aiPolishDiff.after[k]}
+                          </Typography>
+                        </Box>
+                      ))}
+
+                    <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 0.75, pt: 0.5 }}>
+                      <Button size="small" variant="outlined" onClick={() => setAiPolishDiff(null)}>
+                        放弃
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<EditIcon sx={{ fontSize: 13 }} />}
+                        onClick={() => {
+                          setNfoDraft({
+                            ...nfoDraft,
+                            title: aiPolishDiff.after.title || nfoDraft.title,
+                            outline: aiPolishDiff.after.outline || nfoDraft.outline,
+                            tag: aiPolishDiff.after.tag || nfoDraft.tag,
+                            series: aiPolishDiff.after.series || nfoDraft.series,
+                          });
+                          setAiPolishDiff(null);
+                          showInfo("已填入下方表单，可继续微调后保存");
+                        }}
+                      >
+                        填入表单
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={
+                          aiPolishApplyMut.isPending ? (
+                            <CircularProgress size={13} color="inherit" />
+                          ) : (
+                            <CheckIcon sx={{ fontSize: 13 }} />
+                          )
+                        }
+                        disabled={aiPolishApplyMut.isPending}
+                        onClick={handleApplyAiPolishSingle}
+                        sx={{ color: "#ffffff", "&:hover": { color: "#ffffff" } }}
+                      >
+                        {aiPolishApplyMut.isPending ? "写入中..." : "直接落盘并刷新"}
+                      </Button>
+                    </Box>
+                  </Box>
+                )}
+
                 <Typography variant="caption" className="mono" sx={{ color: "text.disabled", wordBreak: "break-all" }}>
                   {nfoDraft.nfo_path}
                 </Typography>
@@ -716,6 +1001,94 @@ function InspectorBody({ item, onClose }: { item: ScrapeQueueItem; onClose: () =
                   </Button>
                 </Box>
               </>
+            )}
+          </Box>
+        )}
+
+        {tab === "similar" && (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}>
+              <Box>
+                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                  库内相似作品推荐
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  综合系列、主演、标签稀有度与标题语义，在你自己的片库中发掘同类作品
+                </Typography>
+              </Box>
+              <IconButton size="small" onClick={loadSimilar} disabled={similarLoading}>
+                {similarLoading ? <CircularProgress size={15} /> : <RefreshIcon sx={{ fontSize: 16 }} />}
+              </IconButton>
+            </Box>
+
+            {similarLoading && !similarData ? (
+              <Box sx={{ py: 6, display: "flex", justifyContent: "center" }}>
+                <CircularProgress size={22} />
+              </Box>
+            ) : !similarData || similarData.items.length === 0 ? (
+              <Alert severity="info" sx={{ borderRadius: "14px" }}>
+                片库中暂未匹配到高相似度的其他作品。
+              </Alert>
+            ) : (
+              similarData.items.map((sim) => (
+                <Box
+                  key={sim.nfo_path}
+                  onClick={() => {
+                    if (onSelectItem) {
+                      onSelectItem(similarToQueueItem(sim));
+                    } else {
+                      handleCopy(sim.number, "番号");
+                    }
+                  }}
+                  sx={{
+                    p: 1.35,
+                    borderRadius: "14px",
+                    bgcolor: tokens.surface,
+                    border: `1px solid ${tokens.border}`,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 1,
+                    "&:hover": { borderColor: tokens.accent },
+                  }}
+                >
+                  <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 0.35 }}>
+                    <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.55 }}>
+                      <Typography variant="subtitle2" className="mono" sx={{ fontWeight: 800 }}>
+                        {sim.number}
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label={`相似 ${Math.round(sim.match_score)}%`}
+                        sx={{
+                          height: 19,
+                          fontSize: "0.62rem",
+                          fontWeight: 700,
+                          bgcolor: "rgba(5, 150, 105, 0.12)",
+                          color: tokens.ok,
+                        }}
+                      />
+                      {sim.has_sub && (
+                        <Chip
+                          size="small"
+                          label="中字"
+                          sx={{ height: 19, fontSize: "0.62rem", fontWeight: 700, bgcolor: "rgba(217,119,6,0.14)", color: tokens.warn }}
+                        />
+                      )}
+                    </Box>
+                    <Typography variant="body2" sx={{ fontWeight: 600, lineHeight: 1.35 }}>
+                      {sim.title}
+                    </Typography>
+                    <Typography variant="caption" sx={{ color: tokens.accent }}>
+                      {sim.match_reason}
+                    </Typography>
+                    <Typography variant="caption" className="mono" color="text.disabled">
+                      {[sim.actor, sim.release].filter(Boolean).join(" · ")}
+                    </Typography>
+                  </Box>
+                  <ChevronRightIcon sx={{ fontSize: 15, color: "text.disabled", flexShrink: 0 }} />
+                </Box>
+              ))
             )}
           </Box>
         )}

@@ -1,6 +1,7 @@
-import { Box, Paper, Typography } from "@mui/material";
+import { Box, Chip, Paper, Typography } from "@mui/material";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useState } from "react";
+import type { AiBrainTab } from "@/components/AiCurationDialog";
 import {
   ChevronRightIcon,
   FolderIcon,
@@ -13,6 +14,10 @@ import {
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useTheme } from "@/hooks/useTheme";
 import { type ScrapeQueueItem, useScrapeStore } from "@/store/scrapeStore";
+
+const AiCurationDialog = lazy(() =>
+  import("@/components/AiCurationDialog").then((m) => ({ default: m.AiCurationDialog })),
+);
 
 const MetadataVaultDialog = lazy(() =>
   import("@/components/MetadataVaultDialog").then((m) => ({ default: m.MetadataVaultDialog })),
@@ -37,7 +42,7 @@ export const Route = createFileRoute("/organize")({
   component: OrganizePage,
 });
 
-type ActiveTool = null | "vault" | "collections" | "audit" | "radar" | "multisource";
+type ActiveTool = null | "ai" | "vault" | "collections" | "audit" | "radar" | "multisource";
 
 function OrganizePage() {
   const { resolvedMode } = useTheme();
@@ -46,8 +51,14 @@ function OrganizePage() {
   const setRunning = useScrapeStore((s) => s.setRunning);
 
   const [activeTool, setActiveTool] = useState<ActiveTool>(null);
+  const [aiTab, setAiTab] = useState<AiBrainTab>("polish");
   const [inspectItem, setInspectItem] = useState<ScrapeQueueItem | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const openAiTab = (t: AiBrainTab) => {
+    setAiTab(t);
+    setActiveTool("ai");
+  };
 
   const cards = [
     {
@@ -95,6 +106,84 @@ function OrganizePage() {
           全部功能均为纯手动按需触发，点选进入独立页面
         </Typography>
       </Box>
+
+      {/* Featured Hero Bento Card: AI Private Library Brain */}
+      <Paper
+        onClick={() => openAiTab("polish")}
+        sx={{
+          p: 2,
+          borderRadius: "20px",
+          cursor: "pointer",
+          background:
+            resolvedMode === "dark"
+              ? "linear-gradient(135deg, rgba(37,99,235,0.22) 0%, rgba(124,58,237,0.2) 100%)"
+              : "linear-gradient(135deg, rgba(37,99,235,0.09) 0%, rgba(124,58,237,0.09) 100%)",
+          border: `1px solid ${tokens.borderStrong}`,
+          display: "flex",
+          flexDirection: "column",
+          gap: 1.25,
+          "&:hover": { borderColor: tokens.accent },
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1.25 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, minWidth: 0 }}>
+            <Box
+              sx={{
+                width: 44,
+                height: 44,
+                borderRadius: "14px",
+                background: "linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)",
+                color: "#ffffff",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                boxShadow: "0 6px 16px rgba(37, 99, 235, 0.25)",
+              }}
+            >
+              <SparklesIcon sx={{ fontSize: 22 }} />
+            </Box>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800, lineHeight: 1.25 }}>
+                AI 私人片库大脑
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.2 }}>
+                0-Token 质检精修 · 演员别名归一 · 主题策展 · Emby 口味雷达
+              </Typography>
+            </Box>
+          </Box>
+          <ChevronRightIcon sx={{ fontSize: 18, color: "text.disabled", flexShrink: 0 }} />
+        </Box>
+
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.65 }}>
+          {(
+            [
+              { id: "polish" as const, label: "质检精修" },
+              { id: "actors" as const, label: "演员归一" },
+              { id: "themes" as const, label: "主题策展" },
+              { id: "radar" as const, label: "口味雷达" },
+            ] as const
+          ).map((entry) => (
+            <Chip
+              key={entry.id}
+              size="small"
+              label={entry.label}
+              onClick={(e) => {
+                e.stopPropagation();
+                openAiTab(entry.id);
+              }}
+              sx={{
+                height: 24,
+                fontSize: "0.7rem",
+                fontWeight: 700,
+                bgcolor: tokens.surface,
+                border: `1px solid ${tokens.border}`,
+                "&:hover": { borderColor: tokens.accent, color: tokens.accent },
+              }}
+            />
+          ))}
+        </Box>
+      </Paper>
 
       {/* 2x2 fnOS Native Bento App Grid */}
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 1.25 }}>
@@ -227,6 +316,17 @@ function OrganizePage() {
 
       {/* Lazy-Loaded Tool Dialogs (0 KB until opened) */}
       <Suspense fallback={null}>
+        {activeTool === "ai" && (
+          <AiCurationDialog
+            open
+            initialTab={aiTab}
+            onClose={() => setActiveTool(null)}
+            onInspectItem={(item) => {
+              setInspectItem(item);
+              setDrawerOpen(true);
+            }}
+          />
+        )}
         {activeTool === "vault" && (
           <MetadataVaultDialog
             open
@@ -251,7 +351,14 @@ function OrganizePage() {
         )}
         {activeTool === "radar" && <ActorRadarDialog open onClose={() => setActiveTool(null)} />}
         {activeTool === "multisource" && <MultiSourcePickerDialog open onClose={() => setActiveTool(null)} />}
-        {drawerOpen && <InspectorDrawer item={inspectItem} open={drawerOpen} onClose={() => setDrawerOpen(false)} />}
+        {drawerOpen && (
+          <InspectorDrawer
+            item={inspectItem}
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            onSelectItem={(next) => setInspectItem(next)}
+          />
+        )}
       </Suspense>
     </Box>
   );

@@ -72,7 +72,7 @@ def create_app() -> FastAPI:
         exempt, channel = evaluate_request_auth(request, policy=pol)
         return {
             "status": "ok",
-            "version": "2.12.0",
+            "version": "2.13.0",
             "auth_mode": pol.mode,
             "auth_required": not exempt,
             "channel": channel,
