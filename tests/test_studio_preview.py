@@ -195,3 +195,83 @@ def test_library_audit_detects_duplicates_missing_and_orphans_and_deletes_safely
     assert not dir_old.exists()
     assert not dir_empty.exists()
     assert new_vid.exists()  # 推荐保留的新版完好无损
+
+
+def test_preview_batch_duplicate_auto_picks_best_copy_and_preserves_multipart(preview_client):
+    """同批重复默认仅勾选画质/体积最优的 1 份，其余自动取消勾选；但 -cd1/-cd2 多盘分集不误判为重复。"""
+    client, headers, media_dir, _ = preview_client
+
+    # 同批重复组 1：MIDE-666.mp4 (2MB) vs MIDE-666_1.mp4 (2MB) -> MIDE-666.mp4 胜出（无 _1 后缀）
+    (media_dir / "MIDE-666.mp4").write_bytes(b"1" * (2 * 1024 * 1024))
+    (media_dir / "MIDE-666_1.mp4").write_bytes(b"2" * (2 * 1024 * 1024))
+
+    # 同批重复组 2：SONE-100.mp4 (2MB) vs SONE-100-4K-C.mkv (3MB) -> 4K 中字胜出
+    (media_dir / "SONE-100.mp4").write_bytes(b"3" * (2 * 1024 * 1024))
+    (media_dir / "SONE-100-4K-C.mkv").write_bytes(b"4" * (3 * 1024 * 1024))
+
+    # 多盘分集：MIDV-433-cd1.mp4 与 MIDV-433-cd2.mp4 -> 两者均保留勾选且不标同批重复
+    (media_dir / "MIDV-433-cd1.mp4").write_bytes(b"5" * (2 * 1024 * 1024))
+    (media_dir / "MIDV-433-cd2.mp4").write_bytes(b"6" * (2 * 1024 * 1024))
+
+    resp = client.post("/api/v1/studio/preview-scrape", headers=headers)
+    assert resp.status_code == 200, resp.text
+    by_name = {it["name"]: it for it in resp.json()["items"]}
+
+    assert by_name["MIDE-666.mp4"]["duplicate_in_batch"] is True
+    assert by_name["MIDE-666.mp4"]["recommended_in_batch"] is True
+    assert by_name["MIDE-666.mp4"]["selected"] is True
+
+    assert by_name["MIDE-666_1.mp4"]["duplicate_in_batch"] is True
+    assert by_name["MIDE-666_1.mp4"]["recommended_in_batch"] is False
+    assert by_name["MIDE-666_1.mp4"]["selected"] is False
+
+    assert by_name["SONE-100-4K-C.mkv"]["recommended_in_batch"] is True
+    assert by_name["SONE-100-4K-C.mkv"]["selected"] is True
+    assert by_name["SONE-100.mp4"]["recommended_in_batch"] is False
+    assert by_name["SONE-100.mp4"]["selected"] is False
+
+    assert by_name["MIDV-433-cd1.mp4"]["duplicate_in_batch"] is False
+    assert by_name["MIDV-433-cd1.mp4"]["selected"] is True
+    assert by_name["MIDV-433-cd2.mp4"]["duplicate_in_batch"] is False
+    assert by_name["MIDV-433-cd2.mp4"]["selected"] is True
+
+
+@pytest.mark.asyncio
+async def test_drain_local_source_dir_protects_unchecked_large_videos_while_cleaning_ads(tmp_path: Path):
+    """开启 protect_large_videos 时，源目录清理保护预演未勾选大视频与失败视频，但照常清理广告小视频、杂文件与空子目录。"""
+    from mdcx.base.file import drain_local_source_dir
+
+    src_dir = tmp_path / "dir_a"
+    succ_dir = tmp_path / "dir_b"
+    sub_junk = src_dir / "nested_pack"
+    sub_junk.mkdir(parents=True)
+    succ_dir.mkdir(parents=True)
+
+    failed_vid = src_dir / "FAIL-001.mp4"
+    failed_vid.write_bytes(b"f" * (2 * 1024 * 1024))
+
+    unchecked_dup_vid = src_dir / "MIDE-666_1.mp4"
+    unchecked_dup_vid.write_bytes(b"u" * (2 * 1024 * 1024))
+
+    small_ad = sub_junk / "ad_promo.mp4"
+    small_ad.write_bytes(b"a" * (200 * 1024))  # 200 KB < 1 MB
+
+    junk_txt = sub_junk / "read_me.txt"
+    junk_txt.write_text("spam", encoding="utf-8")
+
+    kept, deleted = await drain_local_source_dir(
+        src_dir,
+        succ_dir,
+        preserved_files={failed_vid},
+        protect_large_videos=True,
+        video_exts={".mp4", ".mkv"},
+        min_video_bytes=1 * 1024 * 1024,
+    )
+    assert kept == 2
+    assert deleted == 2
+    assert failed_vid.is_file()
+    assert unchecked_dup_vid.is_file()  # 取消勾选的大视频完好无损
+    assert not small_ad.exists()  # 广告小视频已自动清理
+    assert not junk_txt.exists()  # 文本杂文件已清理
+    assert not sub_junk.exists()  # 变空的嵌套子目录已清理
+

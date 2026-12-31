@@ -20,12 +20,13 @@ import { useMutation } from "@tanstack/react-query";
 import { AxiosError } from "axios";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  apiDeleteLibraryItems,
   apiExecutePreviewScrape,
   apiPreviewScrape,
   type PreviewScrapeItem,
   type PreviewScrapeResponse,
 } from "@/api/studioApi";
-import { CloseIcon, PlayIcon, RefreshIcon } from "@/components/ObsidianIcons";
+import { CloseIcon, PlayIcon, RefreshIcon, TrashIcon } from "@/components/ObsidianIcons";
 import { OBSIDIAN_TOKENS } from "@/contexts/ThemeProvider";
 import { useToast } from "@/contexts/ToastProvider";
 import { useTheme } from "@/hooks/useTheme";
@@ -63,12 +64,18 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
   const [rows, setRows] = useState<EditablePreviewRow[]>([]);
   const [filter, setFilter] = useState<"all" | "warn" | "selected">("all");
   const [scanError, setScanError] = useState<string | null>(null);
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
 
   const { mutateAsync: runPreviewScan, isPending: isScanning } = useMutation({ mutationFn: apiPreviewScrape });
   const execMut = useMutation({ mutationFn: apiExecutePreviewScrape });
+  const deleteMut = useMutation({
+    mutationFn: (paths: string[]) => apiDeleteLibraryItems(paths, false),
+  });
 
   const runScan = useCallback(async () => {
     setScanError(null);
+    setConfirmDeletePath(null);
     try {
       const res = await runPreviewScan();
       setMeta({
@@ -96,6 +103,21 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
 
   const selectedRows = useMemo(() => rows.filter((r) => r.selected), [rows]);
   const warnRowsCount = useMemo(() => rows.filter((r) => r.warnings.length > 0).length, [rows]);
+
+  // 未勾选的重复副本或过小样片：支持在确认弹窗里一键手动清理
+  const uncheckedRemovableRows = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          !r.selected &&
+          (r.too_small || r.duplicate_in_library || (r.duplicate_in_batch && r.recommended_in_batch === false)),
+      ),
+    [rows],
+  );
+  const uncheckedRemovableMb = useMemo(
+    () => uncheckedRemovableRows.reduce((acc, r) => acc + (r.size_mb || 0), 0),
+    [uncheckedRemovableRows],
+  );
 
   const visibleRows = useMemo(() => {
     if (filter === "warn") return rows.filter((r) => r.warnings.length > 0);
@@ -125,9 +147,46 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
     setRows((prev) =>
       prev.map((r) => ({
         ...r,
-        selected: Boolean(r.editedNumber.trim()) && !r.too_small && !r.duplicate_in_library,
+        selected:
+          Boolean(r.editedNumber.trim()) &&
+          !r.too_small &&
+          !r.duplicate_in_library &&
+          (!r.duplicate_in_batch || r.recommended_in_batch !== false),
       })),
     );
+  };
+
+  const handleDeleteSingle = async (row: EditablePreviewRow) => {
+    try {
+      const res = await deleteMut.mutateAsync([row.path]);
+      if (res.errors.length > 0) {
+        showError(`删除失败：${res.errors[0]}`);
+        return;
+      }
+      setRows((prev) => prev.filter((r) => r.path !== row.path));
+      setConfirmDeletePath(null);
+      showSuccess(`已删除 ${row.name}（释放 ${formatSizeMb(row.size_mb)}）`);
+    } catch (err) {
+      showError(`删除失败：${getErrDetail(err)}`);
+    }
+  };
+
+  const handleBatchDeleteUnchecked = async () => {
+    if (uncheckedRemovableRows.length === 0) return;
+    const targets = uncheckedRemovableRows.map((r) => r.path);
+    try {
+      const res = await deleteMut.mutateAsync(targets);
+      const targetSet = new Set(targets);
+      setRows((prev) => prev.filter((r) => !targetSet.has(r.path)));
+      setBatchDeleteOpen(false);
+      if (res.errors.length > 0) {
+        showError(`${res.message}（部分失败：${res.errors[0]}）`);
+      } else {
+        showSuccess(res.message);
+      }
+    } catch (err) {
+      showError(`批量删除失败：${getErrDetail(err)}`);
+    }
   };
 
   const handleExecute = async () => {
@@ -183,7 +242,7 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
         </Box>
       </DialogTitle>
 
-      <DialogContent sx={{ p: 2, display: "flex", flexDirection: "column", gap: 1.5 }}>
+      <DialogContent sx={{ p: 2, display: "flex", flexDirection: "column", gap: 1.4 }}>
         {isScanning ? (
           <Box sx={{ py: 8, display: "flex", flexDirection: "column", alignItems: "center", gap: 1.5 }}>
             <CircularProgress size={26} />
@@ -218,7 +277,7 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
               <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.65 }}>
                 <Chip
                   size="small"
-                  label={`共 ${meta.total_found} 部`}
+                  label={`共 ${rows.length} 部`}
                   sx={{ height: 25, fontSize: "0.72rem", fontWeight: 700, bgcolor: tokens.active, color: tokens.accent }}
                 />
                 <Chip
@@ -236,6 +295,19 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
                   <Chip
                     size="small"
                     label={`库内重复 ${meta.duplicate_in_library}`}
+                    sx={{
+                      height: 25,
+                      fontSize: "0.72rem",
+                      fontWeight: 700,
+                      bgcolor: "rgba(217, 119, 6, 0.14)",
+                      color: tokens.warn,
+                    }}
+                  />
+                )}
+                {meta.duplicate_in_batch > 0 && (
+                  <Chip
+                    size="small"
+                    label={`同批重复 ${meta.duplicate_in_batch}`}
                     sx={{
                       height: 25,
                       fontSize: "0.72rem",
@@ -267,6 +339,42 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
                 )}
               </Box>
             )}
+
+            {/* Safety Notice + Quick Batch Delete for Unchecked Duplicates */}
+            <Box
+              sx={{
+                px: 1.4,
+                py: 1,
+                borderRadius: "12px",
+                bgcolor: tokens.surfaceSubtle,
+                border: `1px solid ${tokens.border}`,
+                display: "flex",
+                flexDirection: "column",
+                gap: 0.75,
+              }}
+            >
+              <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+                取消勾选的大视频会安全保留在目录 A，不会被源目录清理误删；同批重复已自动仅勾画质/体积最优的 1 份，多余副本可点右侧垃圾桶手动删掉。
+              </Typography>
+              {uncheckedRemovableRows.length > 0 && (
+                <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 0.75 }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: tokens.warn }}>
+                    检测到 {uncheckedRemovableRows.length} 个未勾选的重复副本/样片（共 {formatSizeMb(uncheckedRemovableMb)}）
+                  </Typography>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="error"
+                    startIcon={<TrashIcon sx={{ fontSize: 13 }} />}
+                    onClick={() => setBatchDeleteOpen(true)}
+                    disabled={deleteMut.isPending}
+                    sx={{ borderRadius: 999, py: 0.25, px: 1.25, fontSize: "0.72rem" }}
+                  >
+                    一键清理未选重复
+                  </Button>
+                </Box>
+              )}
+            </Box>
 
             {/* Filter & Batch Select Bar */}
             <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 0.75 }}>
@@ -325,6 +433,7 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
             <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
               {visibleRows.map((row) => {
                 const modified = row.editedNumber.trim() !== row.number;
+                const confirming = confirmDeletePath === row.path;
                 return (
                   <Box
                     key={row.path}
@@ -389,6 +498,19 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
                               }}
                             />
                           )}
+                          {row.duplicate_in_batch && row.recommended_in_batch !== false && (
+                            <Chip
+                              size="small"
+                              label="同批最优"
+                              sx={{
+                                height: 20,
+                                fontSize: "0.66rem",
+                                fontWeight: 700,
+                                bgcolor: "rgba(5, 150, 105, 0.14)",
+                                color: tokens.ok,
+                              }}
+                            />
+                          )}
                           {modified && (
                             <Chip
                               size="small"
@@ -403,6 +525,47 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
                             />
                           )}
                         </Box>
+                      </Box>
+
+                      {/* 2-Step Inline Delete Button */}
+                      <Box sx={{ flexShrink: 0, display: "flex", alignItems: "center", gap: 0.4 }}>
+                        {confirming ? (
+                          <>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="error"
+                              disabled={deleteMut.isPending}
+                              onClick={() => handleDeleteSingle(row)}
+                              sx={{
+                                borderRadius: 999,
+                                px: 1.1,
+                                py: 0.2,
+                                minWidth: "auto",
+                                fontSize: "0.68rem",
+                                fontWeight: 700,
+                                color: "#fff",
+                                "&:hover": { color: "#fff" },
+                              }}
+                            >
+                              确认删
+                            </Button>
+                            <IconButton size="small" onClick={() => setConfirmDeletePath(null)} sx={{ p: 0.35 }}>
+                              <CloseIcon sx={{ fontSize: 13 }} />
+                            </IconButton>
+                          </>
+                        ) : (
+                          <Tooltip title="手动删除该原视频文件">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onClick={() => setConfirmDeletePath(row.path)}
+                              sx={{ p: 0.45, opacity: 0.72, "&:hover": { opacity: 1 } }}
+                            >
+                              <TrashIcon sx={{ fontSize: 15 }} />
+                            </IconButton>
+                          </Tooltip>
+                        )}
                       </Box>
                     </Box>
 
@@ -462,11 +625,55 @@ export function ScrapePreviewDialog({ open, onClose, onStarted }: ScrapePreviewD
             execMut.isPending ? <CircularProgress size={13} color="inherit" /> : <PlayIcon sx={{ fontSize: 12 }} />
           }
           onClick={handleExecute}
-          sx={{ borderRadius: 999, px: 2.25, fontWeight: 700 }}
+          sx={{ borderRadius: 999, px: 2.25, fontWeight: 700, color: "#fff", "&:hover": { color: "#fff" } }}
         >
           {execMut.isPending ? "启动中..." : `确认刮削已选 (${selectedRows.length} 部)`}
         </Button>
       </DialogActions>
+
+      {/* Batch Delete Confirmation Dialog */}
+      <Dialog open={batchDeleteOpen} onClose={() => setBatchDeleteOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle sx={{ fontWeight: 700, fontSize: "0.95rem" }}>确认删除未勾选的重复/样片？</DialogTitle>
+        <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            将永久删除以下 {uncheckedRemovableRows.length} 个未勾选的重复副本或广告小视频（预计释放{" "}
+            {formatSizeMb(uncheckedRemovableMb)}），已勾选的正式影片不受影响：
+          </Typography>
+          <Box
+            sx={{
+              maxHeight: 220,
+              overflowY: "auto",
+              p: 1,
+              borderRadius: "10px",
+              bgcolor: tokens.surfaceSubtle,
+              display: "flex",
+              flexDirection: "column",
+              gap: 0.5,
+            }}
+          >
+            {uncheckedRemovableRows.map((r) => (
+              <Typography key={r.path} variant="caption" className="mono" sx={{ fontSize: "0.7rem", wordBreak: "break-all" }}>
+                • {r.name} ({formatSizeMb(r.size_mb)})
+              </Typography>
+            ))}
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: 2, pb: 1.5 }}>
+          <Button size="small" variant="outlined" onClick={() => setBatchDeleteOpen(false)} sx={{ borderRadius: 999 }}>
+            取消
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            color="error"
+            disabled={deleteMut.isPending}
+            onClick={handleBatchDeleteUnchecked}
+            sx={{ borderRadius: 999, fontWeight: 700, color: "#fff", "&:hover": { color: "#fff" } }}
+          >
+            {deleteMut.isPending ? "删除中..." : `永久删除 (${uncheckedRemovableRows.length} 个)`}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Dialog>
   );
 }

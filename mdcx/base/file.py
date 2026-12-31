@@ -645,8 +645,12 @@ async def drain_local_source_dir(
     source_root: Path,
     success_folder: Path,
     preserved_files: set[Path],
+    *,
+    protect_large_videos: bool = False,
+    video_exts: set[str] | None = None,
+    min_video_bytes: int = 0,
 ) -> tuple[int, int]:
-    """清理本地待刮削目录：仅保留失败的单独视频文件，删除其余所有杂文件与空子目录。"""
+    """清理本地待刮削目录：保留失败视频与受保护的未勾选大视频，删除广告小视频、其余杂文件与空子目录。"""
     try:
         root_resolved = source_root.resolve()
         succ_resolved = success_folder.resolve()
@@ -656,11 +660,18 @@ async def drain_local_source_dir(
         return 0, 0
 
     preserved_resolved = {p.resolve() for p in preserved_files}
+    protected_exts = {
+        (e.lower() if e.startswith(".") else f".{e.lower()}")
+        for e in (video_exts if video_exts is not None else manager.config.media_type)
+        if e
+    }
     kept_count = 0
+    protected_video_count = 0
     deleted_count = 0
 
-    def _walk_and_clean() -> tuple[int, int]:
+    def _walk_and_clean() -> tuple[int, int, int]:
         kept = 0
+        protected_vids = 0
         deleted = 0
         for dirpath, dirnames, filenames in os.walk(root_resolved, topdown=False):
             cur = Path(dirpath).resolve()
@@ -671,6 +682,14 @@ async def drain_local_source_dir(
                 if fp in preserved_resolved:
                     kept += 1
                     continue
+                if protect_large_videos and fp.suffix.lower() in protected_exts:
+                    try:
+                        if fp.stat().st_size >= max(0, min_video_bytes):
+                            protected_vids += 1
+                            continue
+                    except OSError:
+                        protected_vids += 1
+                        continue
                 try:
                     fp.unlink(missing_ok=True)
                     deleted += 1
@@ -682,13 +701,14 @@ async def drain_local_source_dir(
                         cur.rmdir()
                 except Exception:
                     pass
-        return kept, deleted
+        return kept, protected_vids, deleted
 
-    kept_count, deleted_count = await asyncio.to_thread(_walk_and_clean)
+    kept_count, protected_video_count, deleted_count = await asyncio.to_thread(_walk_and_clean)
+    extra_note = f"，保护未刮削大视频 {protected_video_count} 个" if protected_video_count > 0 else ""
     signal.show_log_text(
-        f" ✨ 源目录清理完成（{source_root}）：保留失败视频 {kept_count} 个，已删除其余杂文件 {deleted_count} 项及全部空子目录"
+        f" ✨ 源目录清理完成（{source_root}）：保留失败视频 {kept_count} 个{extra_note}，已删除其余杂文件 {deleted_count} 项及全部空子目录"
     )
-    return kept_count, deleted_count
+    return kept_count + protected_video_count, deleted_count
 
 
 async def move_file_to_failed_folder(failed_folder: Path, file_path: Path, folder_old_path: Path) -> Path:

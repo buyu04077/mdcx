@@ -213,9 +213,16 @@ class Scraper:
 
         if file_mode == FileMode.Default and not signal.stop:
             if manager.config.drain_source_dir:
+                min_vid_bytes = int(max(0.0, float(manager.config.file_size or 0)) * 1024 * 1024)
                 for src_dir in local_source_dirs:
                     succ_dir = get_movie_path_setting(src_dir).success_folder
-                    await drain_local_source_dir(src_dir, succ_dir, self._preserved_local_failed)
+                    await drain_local_source_dir(
+                        src_dir,
+                        succ_dir,
+                        self._preserved_local_failed,
+                        protect_large_videos=True,
+                        min_video_bytes=min_vid_bytes,
+                    )
             else:
                 for src_dir in local_source_dirs:
                     await _clean_empty_fodlers(src_dir, file_mode)

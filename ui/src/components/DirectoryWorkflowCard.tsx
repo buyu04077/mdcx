@@ -503,7 +503,7 @@ export function DirectoryWorkflowCard({
               <Box sx={{ mt: 0.75, pt: 1, borderTop: `1px dashed ${tokens.borderStrong}` }}>
                 <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 0.75 }}>
                   <Typography variant="caption" sx={{ fontWeight: 700, color: "text.secondary" }}>
-                    Emby 容器 `.strm` 路径前缀映射（容器挂载路径不一致时填写）
+                    Emby 容器 .strm 路径前缀映射（容器挂载路径不一致时填写）
                   </Typography>
                   <Button
                     size="small"

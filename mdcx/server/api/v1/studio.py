@@ -270,6 +270,7 @@ class PreviewScrapeItem(BaseModel):
     duplicate_in_library: bool = False
     library_matches: list[str] = Field(default_factory=list)
     duplicate_in_batch: bool = False
+    recommended_in_batch: bool = True
     selected: bool = True
     warnings: list[str] = Field(default_factory=list)
 
@@ -344,17 +345,47 @@ async def preview_scrape() -> PreviewScrapeResponse:
 
     lib_index = await _build_existing_library_index(manager.config.success_output_folder, media_paths)
 
-    parsed_rows: list[tuple[ScannedVideoEntry, str, bool, str, str]] = []
-    batch_num_counts: dict[str, int] = defaultdict(int)
+    cd_part_re = re.compile(r"[-_.\s](cd\d+|part\d+|disc\d+)$", re.IGNORECASE)
+    copy_suffix_re = re.compile(r"(?:_\d+|\(\d+\)|\s+copy)$", re.IGNORECASE)
 
-    for ent in all_entries:
+    parsed_rows: list[tuple[ScannedVideoEntry, str, bool, str, str, tuple[str, str]]] = []
+    batch_groups: dict[tuple[str, str], list[int]] = defaultdict(list)
+
+    for idx, ent in enumerate(all_entries):
         parent_key = ent.path.rsplit("/", 1)[0] if "/" in ent.path else ""
         sibs = siblings_map.get(parent_key)
         num, has_sub, mosaic_hint, res_hint = parse_video_hints(ent.path, ent.name, sibs)
         key = normalize_number_key(num)
+        stem = Path(ent.name).stem
+        cd_match = cd_part_re.search(stem)
+        cd_key = cd_match.group(1).upper() if cd_match else ""
+        group_key = (key, cd_key)
         if key:
-            batch_num_counts[key] += 1
-        parsed_rows.append((ent, num, has_sub, mosaic_hint, res_hint))
+            batch_groups[group_key].append(idx)
+        parsed_rows.append((ent, num, has_sub, mosaic_hint, res_hint, group_key))
+
+    # 对同批重复组按画质/中字/无码/体积/干净文件名打分，自动选出最优的 1 份，其余副本默认取消勾选
+    batch_winner_idx: dict[tuple[str, str], int] = {}
+    for gkey, indices in batch_groups.items():
+        if len(indices) < 2:
+            continue
+
+        def _batch_rank(i: int) -> tuple[int, int, int, int, int]:
+            e, _, h_sub, m_hint, r_hint, _ = parsed_rows[i]
+            is_too_small = min_bytes > 0 and e.size_bytes > 0 and e.size_bytes < min_bytes
+            score = _score_copy(
+                size_bytes=e.size_bytes,
+                resolution_hint=r_hint,
+                has_sub=h_sub,
+                mosaic_hint=m_hint,
+                has_nfo=False,
+                has_poster=False,
+            )
+            stem_clean = Path(e.name).stem
+            no_copy_suffix = 0 if copy_suffix_re.search(stem_clean) else 1
+            return (0 if is_too_small else 1, score, e.size_bytes, no_copy_suffix, -len(e.name))
+
+        batch_winner_idx[gkey] = max(indices, key=_batch_rank)
 
     result_items: list[PreviewScrapeItem] = []
     dup_lib_cnt = 0
@@ -362,12 +393,13 @@ async def preview_scrape() -> PreviewScrapeResponse:
     missing_cnt = 0
     too_small_cnt = 0
 
-    for ent, num, has_sub, mosaic_hint, res_hint in parsed_rows:
-        key = normalize_number_key(num)
+    for idx, (ent, num, has_sub, mosaic_hint, res_hint, group_key) in enumerate(parsed_rows):
+        key = group_key[0]
         too_small = min_bytes > 0 and ent.size_bytes > 0 and ent.size_bytes < min_bytes
         lib_matches = lib_index.get(key, []) if key else []
         dup_lib = len(lib_matches) > 0
-        dup_batch = bool(key and batch_num_counts.get(key, 0) > 1)
+        dup_batch = bool(key and len(batch_groups.get(group_key, [])) > 1)
+        is_batch_winner = not dup_batch or batch_winner_idx.get(group_key) == idx
 
         warnings: list[str] = []
         if not num:
@@ -381,10 +413,13 @@ async def preview_scrape() -> PreviewScrapeResponse:
             warnings.append(f"媒体库中已存在番号 {num}（共 {len(lib_matches)} 份）")
         if dup_batch:
             dup_batch_cnt += 1
-            warnings.append(f"待刮削清单中有多部同番号 {num}")
+            if is_batch_winner:
+                warnings.append(f"待刮削清单中有多部同番号 {num}（已自动勾选画质/体积最优的本份）")
+            else:
+                warnings.append(f"待刮削清单中与同番号 {num} 重复（已自动取消勾选，可手动删掉）")
 
-        # 默认勾选正常未重复且非过小样片的影片；库内重复或过小样片默认取消勾选防误操作
-        default_selected = bool(num) and not too_small and not dup_lib
+        # 默认勾选正常未重复且非过小样片的影片；库内重复、过小样片、同批重复非最优副本默认取消勾选
+        default_selected = bool(num) and not too_small and not dup_lib and is_batch_winner
 
         result_items.append(
             PreviewScrapeItem(
@@ -401,6 +436,7 @@ async def preview_scrape() -> PreviewScrapeResponse:
                 duplicate_in_library=dup_lib,
                 library_matches=lib_matches,
                 duplicate_in_batch=dup_batch,
+                recommended_in_batch=is_batch_winner,
                 selected=default_selected,
                 warnings=warnings,
             )

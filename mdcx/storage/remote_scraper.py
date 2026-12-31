@@ -263,16 +263,21 @@ async def drain_remote_source_dir(
     *,
     preserved_files: set[PurePosixPath] | None = None,
     multi_source: bool = False,
+    protect_large_videos: bool = False,
+    min_video_bytes: int = 0,
 ) -> tuple[int, int]:
-    """刮削收尾清扫：源目录中仅保留失败的单独视频文件（平铺在根部），删除其余所有杂文件与空子目录。
+    """刮削收尾清扫：保留失败视频与受保护的未勾选大视频，删除广告小视频、其余杂文件与空子目录。
 
     Returns:
-        (kept_failed_count, deleted_count)
+        (kept_count, deleted_count)
     """
     _ = multi_source
     root_path = setting.movie_path
     protected_dirs = [setting.success_folder]
     preserved = preserved_files or set()
+    protected_exts = {
+        (e.lower() if e.startswith(".") else f".{e.lower()}") for e in manager.config.media_type if e
+    }
 
     # 安全防呆：若用户错误把成功目录设成了待刮削目录本身，绝不执行清扫
     if root_path == setting.success_folder:
@@ -291,6 +296,7 @@ async def drain_remote_source_dir(
         return 0, 0
 
     kept_count = 0
+    protected_video_count = 0
     deleted_count = 0
 
     for entry in leftover_files:
@@ -298,18 +304,23 @@ async def drain_remote_source_dir(
         if entry.path in preserved:
             kept_count += 1
             continue
+        if protect_large_videos and PurePosixPath(entry.name).suffix.lower() in protected_exts:
+            if int(entry.size or 0) >= max(0, min_video_bytes):
+                protected_video_count += 1
+                continue
         try:
             await client.delete(entry.path)
             deleted_count += 1
         except Exception as e:
             signal.show_log_text(f" ⚠️ 删除源目录残留文件失败 ({entry.name}): {e}")
 
-    # 清理入口目录内的所有子目录，明确保留入口目录 root_path 本身及其根部失败视频
+    # 清理入口目录内的空子目录，明确保留入口目录 root_path 本身及其内保留的视频
     await clean_remote_empty_folders(client, root_path, list(ignore_set), FileMode.Default, force=True)
+    extra_note = f"，保护未刮削大视频 {protected_video_count} 个" if protected_video_count > 0 else ""
     signal.show_log_text(
-        f" ✨ 源目录清理完成（{root_path}）：保留失败视频 {kept_count} 个，已删除其余杂文件 {deleted_count} 项及全部空子目录"
+        f" ✨ 源目录清理完成（{root_path}）：保留失败视频 {kept_count} 个{extra_note}，已删除其余杂文件 {deleted_count} 项及全部空子目录"
     )
-    return kept_count, deleted_count
+    return kept_count + protected_video_count, deleted_count
 
 
 async def check_and_clean_remote_files(media_uris: list[str] | str) -> None:
@@ -762,8 +773,14 @@ class WebDavScraper:
                         for pid, p in self._preserved_failed_files
                         if pid == setting.profile_id and _is_same_or_descendant(p, setting.movie_path)
                     }
+                    min_vid_bytes = int(max(0.0, float(manager.config.file_size or 0)) * 1024 * 1024)
                     await drain_remote_source_dir(
-                        client, setting, preserved_files=kept_for_root, multi_source=multi_source
+                        client,
+                        setting,
+                        preserved_files=kept_for_root,
+                        multi_source=multi_source,
+                        protect_large_videos=True,
+                        min_video_bytes=min_vid_bytes,
                     )
                 else:
                     await clean_remote_empty_folders(client, setting.movie_path, setting.ignore_dirs, file_mode)

@@ -639,6 +639,7 @@ export interface PreviewScrapeItem {
   duplicate_in_library: boolean;
   library_matches: string[];
   duplicate_in_batch: boolean;
+  recommended_in_batch?: boolean;
   selected: boolean;
   warnings: string[];
 }
