@@ -696,7 +696,7 @@ function SettingsComponent() {
           iconColor="text.secondary"
           title="关于 MDCx"
           subtitle="飞牛原生浅色 Bento · 版本说明与开源许可"
-          rightText="v2.13.2"
+          rightText="v2.13.3"
           onClick={() => navigate({ to: "/about" })}
           isLast
         />

@@ -518,6 +518,42 @@ def test_llm_connectivity_does_not_pass_max_tokens_and_handles_reasoning_models(
     assert "temperature" not in captured_calls[1]
 
 
+def test_domestic_and_local_llm_bypass_proxy_while_overseas_uses_proxy(monkeypatch: pytest.MonkeyPatch):
+    from mdcx.vpn import manager as vpn_mod
+    from mdcx.vpn.config_gen import build_runtime_config
+    from mdcx.vpn.manager import resolve_llm_proxy, should_bypass_proxy_for_llm
+
+    monkeypatch.setattr(vpn_mod, "get_effective_proxy", lambda _cfg=None: "http://127.0.0.1:17890")
+
+    # 国内官方大模型与局域网模型必须直连（绕过代理）
+    for url in (
+        "https://api.deepseek.com/",
+        "https://api.deepseek.com/v1",
+        "https://api.siliconflow.cn/v1",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "http://127.0.0.1:11434/v1",
+        "http://192.168.1.88:11434/v1",
+        "http://host.docker.internal:11434/v1",
+    ):
+        assert should_bypass_proxy_for_llm(url) is True, url
+        assert resolve_llm_proxy(url) is None, url
+
+    # 海外大模型仍走内置 VPN 代理
+    for url in (
+        "https://api.openai.com/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "https://openrouter.ai/api/v1",
+    ):
+        assert should_bypass_proxy_for_llm(url) is False, url
+        assert resolve_llm_proxy(url) == "http://127.0.0.1:17890", url
+
+    # Mihomo 规则表同步包含 DeepSeek 直连放行
+    yaml_text = build_runtime_config(mixed_port=17890, controller_port=19090, secret="s")
+    assert "DOMAIN-SUFFIX,deepseek.com,DIRECT" in yaml_text
+
+
+
 
 
 

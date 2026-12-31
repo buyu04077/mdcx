@@ -485,55 +485,80 @@ async def test_llm_connectivity(
     if not base_url or not model or base_url.lower().startswith("https://api.llm.com"):
         return False, 0, "请先填写有效的 LLM API Host 与模型 ID（如 DeepSeek / Gemini / OpenAI / 本地 Ollama）"
 
-    from mdcx.vpn import get_effective_proxy
+    from openai import APIConnectionError
 
-    proxy = get_effective_proxy(manager.config)
+    from mdcx.vpn import resolve_llm_proxy
+
+    proxy = resolve_llm_proxy(base_url, manager.config)
     net_tag = f"代理 {proxy}" if proxy else "直连"
-    t0 = time.perf_counter()
-    cli = LLMClient(
-        api_key=api_key or "ollama",
-        base_url=base_url,
-        proxy=proxy,
-        timeout=httpx.Timeout(15.0, read=max(30.0, float(tc.llm_read_timeout or 60))),
-        rate=(5, 1),
-    )
-    req_kwargs: dict[str, Any] = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": "请只回复 OK"},
-        ],
-        "temperature": tc.llm_temperature,
-    }
-    try:
-        try:
-            chat = await cli.client.chat.completions.create(**req_kwargs)
-        except Exception as first_exc:
-            # 兼容不支持自定义 temperature 的推理模型（如部分 reasoner / o1 端点），自动去掉 temperature 重试一次
-            if "temperature" in str(first_exc).lower():
-                req_kwargs.pop("temperature", None)
-                chat = await cli.client.chat.completions.create(**req_kwargs)
-            else:
-                raise
+    timeout_cfg = httpx.Timeout(15.0, read=max(30.0, float(tc.llm_read_timeout or 60)))
 
-        msg_obj = chat.choices[0].message if chat.choices else None
-        content = (getattr(msg_obj, "content", None) or "").strip() if msg_obj else ""
-        reasoning = (getattr(msg_obj, "reasoning_content", None) or "").strip() if msg_obj else ""
+    def _fmt_exc(exc: Exception) -> str:
+        cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+        base = str(exc).strip()
+        if cause is not None and str(cause).strip() and str(cause).strip() not in base:
+            base = f"{base}（{type(cause).__name__}: {cause}）"
+        return (base[:260] + "...") if len(base) > 260 else base
+
+    async def _probe_once(use_proxy: str | None) -> tuple[bool, str]:
+        cli = LLMClient(
+            api_key=api_key or "ollama",
+            base_url=base_url,
+            proxy=use_proxy,
+            timeout=timeout_cfg,
+            rate=(5, 1),
+        )
+        req_kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "You are a helpful assistant."},
+                {"role": "user", "content": "请只回复 OK"},
+            ],
+            "temperature": tc.llm_temperature,
+        }
+        try:
+            try:
+                chat = await cli.client.chat.completions.create(**req_kwargs)
+            except Exception as first_exc:
+                if "temperature" in str(first_exc).lower():
+                    req_kwargs.pop("temperature", None)
+                    chat = await cli.client.chat.completions.create(**req_kwargs)
+                else:
+                    raise
+            msg_obj = chat.choices[0].message if chat.choices else None
+            content = (getattr(msg_obj, "content", None) or "").strip() if msg_obj else ""
+            reasoning = (getattr(msg_obj, "reasoning_content", None) or "").strip() if msg_obj else ""
+            if content or reasoning:
+                return True, ""
+            return False, "服务端返回空内容"
+        finally:
+            try:
+                await cli.client.close()
+            except Exception:
+                pass
+
+    t0 = time.perf_counter()
+    try:
+        ok, empty_reason = await _probe_once(proxy)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        if content or reasoning:
+        if ok:
             return True, elapsed_ms, f"模型 {model} 连接成功（{net_tag} · 耗时 {elapsed_ms} ms）"
-        return False, elapsed_ms, f"连接异常（{model} @ {base_url} · {net_tag}）：服务端返回空内容"
+        return False, elapsed_ms, f"连接异常（{model} @ {base_url} · {net_tag}）：{empty_reason}"
+    except APIConnectionError as exc:
+        # 若原本走了代理且连接失败（例如自定义国内中转站被节点拦截），自动尝试直连一次
+        if proxy:
+            try:
+                ok_direct, _ = await _probe_once(None)
+                elapsed_ms = int((time.perf_counter() - t0) * 1000)
+                if ok_direct:
+                    return True, elapsed_ms, f"模型 {model} 连接成功（代理异常，已自动直连 · 耗时 {elapsed_ms} ms）"
+            except Exception:
+                pass
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return False, elapsed_ms, f"连接失败（{model} @ {base_url} · {net_tag}）：{_fmt_exc(exc)}"
     except Exception as exc:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        detail = str(exc).strip()
-        if len(detail) > 260:
-            detail = detail[:260] + "..."
-        return False, elapsed_ms, f"连接失败（{model} @ {base_url} · {net_tag}）：{detail}"
-    finally:
-        try:
-            await cli.client.close()
-        except Exception:
-            pass
+        return False, elapsed_ms, f"连接失败（{model} @ {base_url} · {net_tag}）：{_fmt_exc(exc)}"
 
 
 # ==================== 模块 1：0 Token 片库质检 + AI 五合一精修 + 回滚快照 ====================

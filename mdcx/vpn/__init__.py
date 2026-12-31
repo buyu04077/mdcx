@@ -1,5 +1,11 @@
 from .config_gen import build_runtime_config
-from .manager import VpnManager, get_effective_proxy, vpn_manager
+from .manager import (
+    VpnManager,
+    get_effective_proxy,
+    resolve_llm_proxy,
+    should_bypass_proxy_for_llm,
+    vpn_manager,
+)
 from .subscription import (
     ParsedNodeMeta,
     SubscriptionParseResult,
@@ -21,5 +27,7 @@ __all__ = [
     "get_effective_proxy",
     "parse_subscription_content",
     "parse_userinfo_header",
+    "resolve_llm_proxy",
+    "should_bypass_proxy_for_llm",
     "vpn_manager",
 ]

@@ -22,6 +22,29 @@ PRIVATE_DIRECT_RULES: list[str] = [
     "DOMAIN-SUFFIX,localhost,DIRECT",
 ]
 
+# 国内大模型官方 API 域名（始终直连，避免走海外代理节点触发拦截、断连或白耗机场流量）
+DOMESTIC_LLM_DIRECT_DOMAINS: tuple[str, ...] = (
+    "deepseek.com",
+    "siliconflow.cn",
+    "siliconflow.com",
+    "bigmodel.cn",
+    "moonshot.cn",
+    "aliyuncs.com",
+    "volces.com",
+    "volcengine.com",
+    "lingyiwanwu.com",
+    "minimaxi.com",
+    "minimax.chat",
+    "baichuan-ai.com",
+    "xf-yun.com",
+    "hunyuan.cloud.tencent.com",
+    "tencentcloudapi.com",
+    "baidubce.com",
+    "stepfun.com",
+    "01.ai",
+    "modelscope.cn",
+)
+
 # 智能刮削分流：必须或强烈建议使用日本 IP 的站点（DMM / FANZA / MGStage / Graphis / 日本片商官网）
 JP_ONLY_DOMAIN_SUFFIXES: tuple[str, ...] = (
     "dmm.co.jp",
@@ -85,6 +108,8 @@ def build_rules(
     extra_default_domains: list[str] | None = None,
 ) -> list[str]:
     rules = list(PRIVATE_DIRECT_RULES)
+    for dom in DOMESTIC_LLM_DIRECT_DOMAINS:
+        rules.append(f"DOMAIN-SUFFIX,{dom},DIRECT")
     if routing_mode == "smart":
         seen_default: set[str] = set()
         for dom in (*NON_JP_PREFERRED_DOMAIN_SUFFIXES, *(extra_default_domains or ())):

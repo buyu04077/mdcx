@@ -140,6 +140,8 @@ def refresh_runtime_clients() -> None:
             old_llm = getattr(old_computed, "llm_client", None)
             if old_llm is not None and getattr(old_llm, "client", None) is not None:
                 await old_llm.client.close()
+            if old_llm is not None and getattr(old_llm, "_direct_client", None) is not None:
+                await old_llm._direct_client.close()
         except Exception:
             pass
 
@@ -1263,3 +1265,35 @@ def get_effective_proxy(config=None) -> str | None:
         if raw:
             return raw
     return None
+
+
+def should_bypass_proxy_for_llm(base_url: str) -> bool:
+    """判断某个 LLM API Host 是否应自动绕过代理直连（局域网/本机 Ollama 与国内大模型官方域名）。"""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    from .config_gen import DOMESTIC_LLM_DIRECT_DOMAINS
+
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host in ("localhost", "host.docker.internal") or host.endswith((".local", ".lan", ".cn")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return True
+    except ValueError:
+        pass
+    return any(host == dom or host.endswith(f".{dom}") for dom in DOMESTIC_LLM_DIRECT_DOMAINS)
+
+
+def resolve_llm_proxy(base_url: str, config=None) -> str | None:
+    """为 LLM 请求解析实际代理：国内大模型与本机/局域网端点自动直连，海外端点走全局有效代理。"""
+    if should_bypass_proxy_for_llm(base_url):
+        return None
+    return get_effective_proxy(config)

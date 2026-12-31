@@ -17,13 +17,15 @@ class Computed:
 
         self.random_headers = get_random_headers()
 
-        from ..vpn import get_effective_proxy
+        from ..vpn import get_effective_proxy, resolve_llm_proxy
 
         proxy = get_effective_proxy(config)
+        llm_base_url = config.translate_config.llm_url.unicode_string()
+        llm_proxy = resolve_llm_proxy(llm_base_url, config)
         self.llm_client = LLMClient(
             api_key=config.translate_config.llm_key,
-            base_url=config.translate_config.llm_url.unicode_string(),
-            proxy=proxy,
+            base_url=llm_base_url,
+            proxy=llm_proxy,
             timeout=httpx.Timeout(config.timeout, read=config.translate_config.llm_read_timeout),
             rate=(max(config.translate_config.llm_max_req_sec, 1), max(1, 1 / config.translate_config.llm_max_req_sec)),
         )
